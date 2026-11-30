@@ -1,0 +1,84 @@
+name: Deploy hybrid demo
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: trial-matcher-hybrid-production
+  cancel-in-progress: false
+
+env:
+  APP_IMAGE: ghcr.io/ss-941996/clinical-trial-matcher
+
+jobs:
+  publish:
+    if: github.repository == 'ss-941996/clinical-trial-matcher' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.reference }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Publish app image to GHCR
+        id: image
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          metadata="$RUNNER_TEMP/hybrid-image.json"
+          docker buildx build --platform linux/amd64 --push \
+            --provenance=false --sbom=false \
+            --build-arg REQUIREMENTS=requirements-hybrid.txt \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$APP_IMAGE:$GITHUB_SHA" --metadata-file "$metadata" ./demo
+          digest=$(jq -er '."containerimage.digest"' "$metadata")
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo 'Buildx did not return an image digest.' >&2
+            exit 1
+          fi
+          printf 'reference=%s@%s\n' "$APP_IMAGE" "$digest" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Sign in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy app and run smoke tests
+        shell: pwsh
+        env:
+          DEPLOY_IMAGE: ${{ needs.publish.outputs.image }}
+        run: |
+          $reports = Join-Path $env:RUNNER_TEMP 'azure-hybrid'
+          ./scripts/deploy_hybrid_demo.ps1 -UpdateAppOnly -AppImage $env:DEPLOY_IMAGE -ReportDirectory $reports
+
+      - name: Save verified release report
+        uses: actions/upload-artifact@v4
+        with:
+          name: azure-hybrid-smoke-report
+          path: ${{ runner.temp }}/azure-hybrid/azure-*.json
+          if-no-files-found: error

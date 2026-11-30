@@ -1,6 +1,19 @@
 # Low-cost Azure recruiter demo
 
-The hybrid demo uses **Azure Container Apps Consumption** and two images. The app runs the MedCPT query encoder and hybrid retrieval. The index image supplies the prebuilt SQLite index, trial vectors, and query model. The deployment below is run manually.
+The hybrid demo uses **Azure Container Apps Consumption** and two images. The app runs the MedCPT query encoder and hybrid retrieval. The index image supplies the prebuilt SQLite index, trial vectors, and query model.
+
+## Deploy app changes from GitHub Actions
+
+Each push to `main` runs **Deploy hybrid demo**. It builds the Linux/amd64 hybrid app, publishes a commit-tagged image to the app package in GHCR, and updates the existing `trial-matcher-hybrid` app by digest. The current index digest, GHCR pull credentials, public URL, and 0–1 replica settings stay in place. GitHub Actions then checks readiness, the configured snapshot and trial count, a synthetic hybrid search, and trial details. A passing run uploads `azure-hybrid-smoke-report` with the URL, revision, and both digests. If a check fails after Azure has switched traffic, use the previous passing report to restore the previous app digest.
+
+Set this up once before pushing the workflow to `main`.
+
+1. Open the **`clinical-trial-matcher` GHCR package → Package settings → Manage Actions access**. Add the `ss-941996/clinical-trial-matcher` repository with **Write** access. The workflow publishes with its built-in GitHub token. [GitHub package access](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+2. In Microsoft Entra, create an app registration for GitHub deployment. Under **Certificates & secrets → Federated credentials**, add **GitHub Actions deploying Azure resources** for owner `ss-941996`, repository `clinical-trial-matcher`, and entity type **Branch** with name `main`. In the Azure Portal, open the **`trial-matcher-hybrid` Container App → Access control (IAM)** and assign that app registration's service principal **Container Apps Contributor** at the Container App scope. [Azure OIDC setup](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect) · [Container Apps roles](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/containers#container-apps-contributor)
+3. In the GitHub repository, go to **Settings → Secrets and variables → Actions → New repository secret**. Add `AZURE_CLIENT_ID` (the app registration's Application ID), `AZURE_TENANT_ID` (its Directory ID), and `AZURE_SUBSCRIPTION_ID` (the subscription that hosts the Container App).
+4. Push the workflow to `main` and open **Actions → Deploy hybrid demo**. You can also rerun the workflow manually on `main`. Azure uses the GHCR pull credential already configured on the Container App, so keep it current for both private packages.
+
+The first deployment, infrastructure changes, and index refreshes use the Bicep deployment below. The smoke test defaults to the November 19 snapshot of 65,160 trials. When rolling out a new index, supply `-ExpectedSnapshot` and `-ExpectedTrialCount` to the script and update those expected values for future app releases.
 
 ## Deploy the hybrid release
 
@@ -11,6 +24,11 @@ az login
 az account set --subscription 'Azure subscription 1'
 .\scripts\deploy_hybrid_demo.ps1
 ```
+
+If you already signed in with `docker login ghcr.io` using that read-only
+token, run `.\scripts\deploy_hybrid_demo.ps1 -UseDockerLogin` to use the
+credential from Docker's credential helper. The script checks both pinned
+manifests with Docker Buildx before sending the credential to Azure.
 
 The script checks pull access to both digests before creating resources and sends the token to Azure as a secure Bicep parameter for the Container Apps registry secret. It deploys in Germany West Central with zero to one replica. After readiness it verifies the snapshot, trial count, hybrid results, trial detail fields, and rejection of keyword-only overrides. On success it writes the live URL, ready revision, both image digests, and smoke-test results to `reports/current-medcpt-download-v1/azure-<revision>.json`. To restore that release, rerun the same command with the report's `app_image` and `index_image` as `-AppImage` and `-IndexImage`. Use `-PublicImages` for releases where both images are already public.
 
