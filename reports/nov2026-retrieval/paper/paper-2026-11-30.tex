@@ -1,0 +1,271 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[letterpaper,margin=0.78in,columnsep=0.29in]{geometry}
+\usepackage{booktabs}
+\usepackage[hidelinks]{hyperref}
+\setlength{\emergencystretch}{1.3em}
+\setlength{\parskip}{0.22em}
+
+\title{Hybrid Retrieval for Recruiting Clinical Trials\\Using BM25 and MedCPT}
+\author{Research draft}
+\date{30 November 2026}
+
+\newcommand{\stage}[1]{\fbox{\rule{0pt}{1.3em}\shortstack{#1}}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We evaluate trial retrieval from free-text patient descriptions using 65,160
+recruiting records downloaded from ClinicalTrials.gov on 19 November 2026.
+We compare plain BM25, MedCPT dense retrieval, and a hybrid system that fuses
+balanced lexical and MedCPT rankings. Across 100 synthetic notes and three
+timed repetitions, median ranking latency was 293.0, 241.4, and 1,529.4 ms,
+respectively. A blinded, AI-graded pilot on ten notes gave mean nDCG@10 of
+0.572, 0.761, and 0.746. Hybrid recovered all 68 directly relevant pairs
+identified by the pilot within its top 200. The full top-200 pool contains
+32,988 unique note--trial pairs and awaits relevance judgments, so pooled
+Recall@200 remains undetermined.
+\end{abstract}
+
+\noindent\textbf{CCS concepts.} Information systems $\rightarrow$ Retrieval
+models and ranking, evaluation of retrieval results.\\
+\textbf{Keywords.} Clinical trial retrieval, BM25, MedCPT, reciprocal rank fusion
+
+\section{Introduction}
+
+Searching for clinical trials from a patient description requires matching
+diagnoses, treatments, and other terms to registry records that may describe
+the same concepts differently. Keyword search can retrieve records with
+precise wording, while biomedical embeddings can retrieve records with
+similar meaning. We study whether combining both signals improves the ranking
+of recruiting trials, and how the combination affects retrieval latency and
+memory. Our system returns candidates for further review. Its outputs and
+evaluation concern retrieval relevance. Eligibility assessment requires
+review of the complete trial criteria and patient information.
+
+We focus on a frozen November 2026 collection and a fixed set of synthetic
+notes. The study uses the task--architecture--results structure of Pradeep
+et al.~\cite{pradeep}, with its own data and methods. The main comparison
+is between plain BM25 and full hybrid retrieval. MedCPT alone provides a
+dense-only comparison to test whether lexical fusion adds value.
+
+\section{Task Description and Data}
+
+Given a synthetic patient note, the system ranks trial records and presents
+the first ten of up to 200 candidates. Each record is keyed by its NCT
+identifier. The collection contains 65,160 records reported as recruiting
+in the ClinicalTrials.gov download of 19 November 2026~\cite{ctgov}.
+The date identifies the local snapshot. The source export supplied no
+official registry release timestamp. The searchable text consists of title,
+conditions, summary, and eligibility criteria.
+
+The test set comprises 100 synthetic notes, ten in each of ten disease areas:
+oncology, cardiovascular, neurology, endocrine and metabolic, respiratory,
+rheumatology and immune-mediated disease, gastroenterology and hepatology,
+kidney and hematology, mental health and behavioral medicine, and infectious
+disease and dermatology. The same notes and trial snapshot were used for
+all methods. All 65,160 trials had a precomputed MedCPT vector.
+
+\section{System Architecture}
+
+\begin{figure}[t]
+\centering\small
+\begin{tabular}{@{}c c@{}}
+  \multicolumn{2}{c}{\stage{Offline input: 65,160 ClinicalTrials.gov records}}\\
+  $\downarrow$ & $\downarrow$\\
+  \stage{SQLite FTS5 index} & \stage{MedCPT article vectors}\\[3pt]
+  \multicolumn{2}{c}{\stage{Online input: free-text patient note}}\\
+  $\downarrow$ & $\downarrow$\\
+  \stage{Balanced lexical search} & \stage{MedCPT query encoder\\and exact dot product}\\
+  $\downarrow$ & $\downarrow$\\
+  \stage{Top 1,000 lexical} & \stage{Top 1,000 dense}\\
+  $\searrow$ & $\swarrow$\\
+  \multicolumn{2}{c}{\stage{Weighted reciprocal rank fusion}}\\
+  \multicolumn{2}{c}{$\downarrow$}\\
+  \multicolumn{2}{c}{\stage{Keep 200 candidates, return top 10}}\\
+\end{tabular}
+\caption{Offline indexes feed the two online retrieval branches. Fusion
+combines rankings by NCT ID and preserves fused order for display.}
+\label{fig:architecture}
+\end{figure}
+
+\paragraph{Plain BM25.}
+The baseline uses a single full-note query in SQLite FTS5 with default
+BM25 field weighting~\cite{fts5}. The index uses Porter stemming and Unicode
+tokenization. Note terms are lowercased, deduplicated, filtered for stopwords,
+and combined in an OR query.
+
+\paragraph{Balanced lexical search.}
+For the hybrid lexical branch, the system searches with three field-weighted
+queries: the full note, a condition-focused query selected using registry
+phrases, and the opening sentence. It fuses those rankings with equal weights
+and combines the fused list with plain BM25 in a second fusion, with weights
+2 and 1 respectively. The branch returns up to 1,000 trials.
+
+\paragraph{MedCPT search.}
+The article encoder produces a 768-dimensional vector for each trial from
+its title, conditions, summary, and eligibility text. The article input is
+limited to 256 tokens and output vectors are saved in NumPy shards with
+their NCT IDs. Offline encoding used batches of four with a durable SQLite
+checkpoint so work could resume without re-encoding saved trials. The
+query encoder embeds the note online, with a 128-token
+input limit. Both encoders use quantized ONNX inference. The dense branch
+uses exact dot product over all trial vectors and keeps up to 1,000
+trials~\cite{medcpt}.
+
+\paragraph{Hybrid fusion.}
+For each trial $d$, weighted reciprocal rank fusion~\cite{rrf} computes
+\[
+  S(d) = \sum_{b:\,d\in L_b} \frac{w_b}{60 + \mathrm{rank}_{b}(d)} .
+\]
+$L_b$ is a branch ranking and ranks start at one. In the final fusion
+the lexical and dense weights are both 1. The system keeps up to 200
+distinct NCT IDs, returning the first ten directly in fused order.
+Figure~\ref{fig:architecture} shows the flow. The search runs without a
+cross-encoder reranker.
+
+\section{Results}
+
+\paragraph{Evaluation protocol.}
+Timing used three repetitions over all 100 notes, yielding 300 measurements
+per method. Runs used Windows and an Intel Core Ultra 5 235U, with affinity
+to one logical CPU and one numerical thread. Each worker ran five warm-up
+queries. Timing covers in-process ranking and online encoding where used.
+Worker startup was timed separately. The benchmark excludes HTTP and
+record hydration. Peak memory is the maximum process working set across repetitions,
+including startup and warm-up.
+
+The relevance pilot sampled one note per area with seed 20261127. We pooled
+and deduplicated the three top-ten lists per note. One AI reviewer graded
+195 pairs from titles and conditions with method and rank hidden. The same
+reviewer authored the synthetic notes. Grades 0, 1, and 2 represent
+unrelated or clearly incompatible, potentially relevant, and directly
+relevant for review, respectively. nDCG@10 uses linear grade gains and an
+ideal ranking from the judged pool~\cite{ndcg}. Pooled Recall@10 uses grade 2
+as relevant and is averaged over notes.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & Median & p95 & Peak & Load\\
+ & (ms) & (ms) & (MiB) & (s)\\
+\midrule
+Plain BM25   & 293.0   & 541.6   & 51.6  & 3.27\\
+MedCPT alone & 241.4   & 299.0   & 407.6 & 9.22\\
+Full hybrid  & 1,529.4 & 2,594.4 & 423.1 & 10.86\\
+\bottomrule
+\end{tabular}
+\caption{Ranking latency, process peak memory, and median worker load time.
+Each method returned ten results for all 100 notes in all three repetitions.}
+\label{tab:runtime}
+\end{table}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Methods & Shared & Median & Same first\\
+\midrule
+BM25 and MedCPT   & 2.27 & 2 & 7\\
+BM25 and hybrid   & 4.88 & 5 & 25\\
+MedCPT and hybrid & 5.12 & 5 & 37\\
+\bottomrule
+\end{tabular}
+\caption{Mean and median number of shared top-ten trial IDs, and number of
+notes with the same first-ranked trial, over all 100 notes. No method pair
+produced an identical ordered top ten.}
+\label{tab:overlap}
+\end{table}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Method & nDCG@10 & Recall@10 & Hits@200\\
+\midrule
+Plain BM25   & 0.572 & 0.391 & 60/68\\
+MedCPT alone & 0.761 & 0.636 & 66/68\\
+Full hybrid  & 0.746 & 0.613 & 68/68\\
+\bottomrule
+\end{tabular}
+\caption{Ten-note pilot. Recall@10 uses the pooled top-ten labels. The last
+column counts already-judged grade-2 pairs recovered at depth 200.}
+\label{tab:pilot}
+\end{table}
+
+\paragraph{Runtime and ranking overlap.}
+Table~\ref{tab:runtime} shows that hybrid had the highest latency, about
+5.2 times the BM25 median. MedCPT alone had the lowest median and p95
+latency on this setup. Median latency across repetitions was
+337.9/378.8/195.7 ms for BM25, 251.2/254.3/209.0 ms for MedCPT, and
+1,577.1/1,593.1/1,450.9 ms for hybrid. The SQLite file was 460.7 MiB and
+the serving bundle was 760.0 MiB, including 193.8 MiB of vector shards
+and a 104.9 MiB query model artifact. The baseline and dense lists shared
+2.27 trials on average. Hybrid shared close to five trials with each
+single method (Table~\ref{tab:overlap}).
+
+\paragraph{Pilot ranking quality.}
+Both MedCPT and hybrid had higher mean pilot nDCG@10 than BM25
+(Table~\ref{tab:pilot}). Hybrid improved on BM25 by 0.174 in mean paired
+nDCG@10. An exploratory note-level percentile bootstrap (10,000 resamples,
+seed 20261130) gave a 95\% interval of [0.088, 0.246]. The saved pilot
+interval for MedCPT minus BM25 is [0.052, 0.320]. MedCPT led hybrid by
+0.015, with a saved interval of [$-$0.075, 0.101]. The latter interval
+spans zero, leaving the ordering between MedCPT and hybrid uncertain.
+
+\paragraph{Pooled Recall@200.}
+Each of the three methods returned 200 trials for each note, yielding
+60,000 ranked entries before deduplication. The combined pool contains
+32,988 distinct note--trial pairs spanning 23,031 trial IDs. Of the 3,355
+pairs in the ten-note top-200 pool, the pilot graded 195 at depth ten,
+leaving 3,160 deeper pairs without labels. The 68 directly relevant
+pairs in Table~\ref{tab:pilot} were identified in that shallow pool.
+Other relevant trials may be present in the unjudged ranks. To estimate
+pooled Recall@200, grade the full shared top-200 pool and divide each
+method's recovered grade-2 count by the pool's total grade-2 count for
+each note. The prepared GPT-6.2 batches have no returned grades. Full
+100-note Recall@200 and nDCG@10 remain pending.
+
+\section{Conclusion}
+
+BM25, MedCPT, and hybrid produced substantially different candidate lists
+on the same recruiting trial snapshot. Hybrid recovered the most known
+pilot positives at depth 200, and MedCPT had the highest observed pilot
+nDCG@10 and lowest measured median ranking latency. The pilot covers ten
+synthetic notes, uses one AI reviewer with limited evidence, and cannot
+establish the best method at depth 200. Full-pool relevance judgments with
+independent review would strengthen the comparison. The scope is retrieval
+from one frozen registry snapshot.
+
+\paragraph{Reproducibility.}
+The worktree includes the queries and benchmark code under
+\texttt{experiments/nov2026/}, and the protocol, per-run timings, top-200
+rankings, pilot grades, and pooled coverage under
+\texttt{reports/nov2026-retrieval/}.
+
+\begin{thebibliography}{9}\small
+\bibitem{pradeep} R. Pradeep, Y. Li, Y. Wang, and J. Lin. 2022.
+Neural Query Synthesis and Domain-Specific Ranking Templates for Multi-Stage
+Clinical Trial Matching. In \emph{SIGIR '22}, 2325--2330.
+\href{https://doi.org/10.1145/3477495.3531853}{doi:10.1145/3477495.3531853}.
+\bibitem{medcpt} Q. Jin et al. 2023. MedCPT: Contrastive Pre-trained
+Transformers with large-scale PubMed search logs for zero-shot biomedical
+information retrieval. \emph{Bioinformatics} 39, 11, btad651.
+\href{https://doi.org/10.1093/bioinformatics/btad651}{doi:10.1093/bioinformatics/btad651}.
+\bibitem{rrf} G. V. Cormack, C. L. A. Clarke, and S. B\"uttcher. 2009.
+Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning
+Methods. In \emph{SIGIR '09}, 758--759.
+\href{https://doi.org/10.1145/1571941.1572114}{doi:10.1145/1571941.1572114}.
+\bibitem{ndcg} K. J\"arvelin and J. Kek\"al\"ainen. 2002. Cumulated
+Gain-based Evaluation of IR Techniques. \emph{ACM TOIS} 20, 4, 422--446.
+\href{https://doi.org/10.1145/582415.582418}{doi:10.1145/582415.582418}.
+\bibitem{ctgov} U.S. National Library of Medicine.
+\href{https://clinicaltrials.gov/}{ClinicalTrials.gov}.
+Recruiting study records, snapshot downloaded 19 November 2026.
+\bibitem{fts5} SQLite.
+\href{https://sqlite.org/fts5.html#the_bm25_function}{FTS5 Extension,
+the BM25 function}.
+\end{thebibliography}
+
+\end{document}
