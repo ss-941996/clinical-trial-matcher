@@ -1,20 +1,34 @@
 # Low-cost Azure recruiter demo
 
-The prepared deployment uses **Azure Container Apps Consumption**, one model-free app, and a separate versioned recruiting-index image. No Azure resources have been created by this preparation. The template compiles locally; successful Azure provisioning, cold start, and hosted search still need testing.
+The hybrid demo uses **Azure Container Apps Consumption** and two images. The app runs the MedCPT query encoder and hybrid retrieval. The index image supplies the prebuilt SQLite index, trial vectors, and query model. The deployment below is run manually.
+
+## Deploy the hybrid release
+
+The `hybrid-v2` app and `ctgov-20261119-medcpt-v1` index are already published. Keep both packages private and create a separate classic GitHub token with `read:packages` for Azure. Run the commands from the repository root in PowerShell 7 and paste that token at the script's hidden prompt. [Create a read-only GHCR token](https://github.com/settings/tokens/new?scopes=read:packages)
+
+```powershell
+az login
+az account set --subscription 'Azure subscription 1'
+.\scripts\deploy_hybrid_demo.ps1
+```
+
+The script checks pull access to both digests before creating resources and sends the token to Azure as a secure Bicep parameter for the Container Apps registry secret. It deploys in Germany West Central with zero to one replica. After readiness it verifies the snapshot, trial count, hybrid results, trial detail fields, and rejection of keyword-only overrides. On success it writes the live URL, ready revision, both image digests, and smoke-test results to `reports/current-medcpt-download-v1/azure-<revision>.json`. To restore that release, rerun the same command with the report's `app_image` and `index_image` as `-AppImage` and `-IndexImage`. Use `-PublicImages` for releases where both images are already public.
+
+Open the URL from the report. Select the diabetes example, run the search, and expand **Why did this match?** and **Read source eligibility criteria** on the first card.
 
 ## Cost choices
 
 - App allocation: 0.5 vCPU / 1 GiB, one worker; minimum 0 and maximum 1 replica. The small init container copies and checks the index before app startup.
-- A public GHCR image avoids Azure Container Registry's fixed service cost. Publish only the app and recruiting index, not full local registry catalogs or patient notes.
+- GHCR hosts both images. The Azure deployment creates no Azure Container Registry.
 - The init container uses replica-local `EmptyDir` storage. No Azure Files, managed database, GPU, private network, custom domain, or Log Analytics workspace is provisioned.
 - Scale-to-zero loses this ephemeral index copy. Each new replica may pull images and recopy/check the index. Expect a cold start; keeping one replica warm costs more. Local Docker instead retains its named volume.
 - One active search and a global 10/minute process limit reduce load. They do not prevent all unwanted traffic or enforce a spending cap. Optional Basic authentication is available for a private demo.
 
 Container Apps' monthly subscription-level grants currently cover 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests. Usage above these grants, other resources, and data transfer can cost money. A quiet demo may fit the grants, but there is no guaranteed zero-cost estimate. Configure a small resource-group budget alert (for example EUR 5), check Cost Analysis after launch, and review after a week. A budget sends alerts; it does **not** automatically stop spending. See [official billing](https://learn.microsoft.com/en-us/azure/container-apps/billing), [storage limits](https://learn.microsoft.com/en-us/azure/container-apps/storage-mounts), and [log destinations](https://learn.microsoft.com/en-us/azure/container-apps/log-options).
 
-## Publish images when ready
+## Publish the keyword-only images when ready
 
-For the MedCPT hybrid images, use the [hybrid GHCR publishing instructions](HYBRID.md#publish-the-tested-hybrid-images-to-ghcr). The commands and Azure template below are for the keyword-only demo.
+The commands below use the keyword-only demo configuration.
 
 From the project root after local Docker verification. Replace `YOUR_GITHUB_USERNAME` with the account that owns your packages; publishing changes a remote service and is a manual next step.
 

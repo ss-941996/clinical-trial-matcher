@@ -107,6 +107,8 @@ class Engine:
             if method=='hybrid':
                 tick=time.perf_counter();dense=self.semantic.search(note,1000)
                 dense_seconds=time.perf_counter()-tick
+                lexical_ranks={trial_id:rank for rank,(trial_id,_) in enumerate(hits,1)}
+                medcpt_ranks={trial_id:rank for rank,(trial_id,_) in enumerate(dense,1)}
                 hits=rank_fusion([hits,dense],k=200,weights=[1.,self.config.get('semantic_rrf_weight',1.)])
             original=[d for d,_ in hits];score_map=dict(hits);positions={d:i for i,d in enumerate(original,1)}
             ranking=original;ce_scores={}
@@ -128,6 +130,11 @@ class Engine:
                     row=db.execute('SELECT status,last_updated,minimum_age,maximum_age,sex,countries FROM trial_metadata WHERE trial_id=?',(trial_id,)).fetchone()
                     if row is None:raise RuntimeError('Missing trial metadata')
                     extra=dict(zip(['status','last_updated','minimum_age','maximum_age','sex','countries'],row,strict=True));extra['countries']=json.loads(extra['countries'])
+                if method=='hybrid':
+                    extra['match_explanation']=dict(
+                        lexical_rank=lexical_ranks.get(trial_id),
+                        medcpt_rank=medcpt_ranks.get(trial_id),
+                    )
                 results.append(dict(rank=i,trial_id=trial_id,title=document['title'],conditions=document['conditions'],
                     eligibility_text=document['eligibility'],retrieval_rank=positions[trial_id],retrieval_score=score_map[trial_id],
                     reranker_score=ce_scores.get(trial_id),eligibility_status='not_assessed',

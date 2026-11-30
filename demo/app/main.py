@@ -35,6 +35,7 @@ def create_app(engine=None):
         engine=Engine(index,expected_records=None,config=config,vector_dir=bundle)
     selected_method=engine.config.get('default_method','fusion')
     if selected_method not in {'bm25','fusion','hybrid'}:raise ValueError('Invalid configured pipeline')
+    hybrid_only=selected_method=='hybrid'
     username=os.environ.get('DEMO_USERNAME','');password=os.environ.get('DEMO_PASSWORD','')
     require_auth=os.environ.get('REQUIRE_AUTH','false').lower()=='true'
     if require_auth and (not username or not password):raise RuntimeError('REQUIRE_AUTH needs DEMO_USERNAME and DEMO_PASSWORD')
@@ -85,7 +86,7 @@ def create_app(engine=None):
     def config():
         return dict(**engine.dataset_info(),reranking_available=False,default_method=selected_method,
             semantic_available=engine.semantic is not None,semantic_rrf_weight=engine.config.get('semantic_rrf_weight',1.),
-            pipeline='lexical_medcpt_rrf' if selected_method=='hybrid' else selected_method)
+            pipeline='lexical_medcpt_rrf' if hybrid_only else selected_method,hybrid_only=hybrid_only)
 
     @app.get('/openapi.json',dependencies=[Depends(authenticate)],include_in_schema=False)
     def openapi():return app.openapi()
@@ -93,6 +94,8 @@ def create_app(engine=None):
     @app.post('/match',dependencies=[Depends(authenticate)])
     def match(body:MatchRequest):
         if not engine.ready:raise HTTPException(503,'Index is not ready')
+        if hybrid_only and body.method not in (None,'hybrid'):
+            raise HTTPException(422,'This deployment only supports hybrid search.')
         if not gate.acquire(blocking=False):raise HTTPException(429,'A search is already running. Please retry shortly.',headers={'Retry-After':'5'})
         try:
             with rate_lock:

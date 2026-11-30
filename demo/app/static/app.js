@@ -16,6 +16,15 @@ function renderResults(data){
   if(!data.results.length){$('results').append(element('p','helper','No matching candidates were found. Try adding the primary diagnosis or a more specific description.'));return;}
   for(const trial of data.results){
     const card=element('article','trial-card');const top=element('div','trial-topline');top.append(element('span','rank-number',String(trial.rank).padStart(2,'0')),element('span','trial-id',trial.trial_id),element('span','eligibility-tag','Eligibility unchecked'));card.append(top,element('h3','',trial.title),element('p','trial-conditions',trial.conditions||'No condition field recorded.'));
+    if(trial.match_explanation){
+      const why=element('details','match-explanation');
+      const ranks=element('ul');
+      for(const [label,rank] of [['Balanced keyword search',trial.match_explanation.lexical_rank],['MedCPT vector search',trial.match_explanation.medcpt_rank]]){
+        ranks.append(element('li','',rank===null?`${label}: outside the top 1,000`:`${label}: rank ${rank} of up to 1,000`));
+      }
+      why.append(element('summary','','Why did this match?'),ranks,element('p','','The hybrid ranking combines these search ranks. Check the trial criteria separately for eligibility.'));
+      card.append(why);
+    }
     const details=element('details');details.append(element('summary','','Read source eligibility criteria'),element('pre','criteria-text',trial.eligibility_text||'Eligibility text is missing from this registry record.'));card.append(details);
     const actions=element('div','trial-actions');const rankText=`${trial.status==='RECRUITING'?'Recruiting (reported)':trial.status||'Status unknown'} · Updated ${trial.last_updated||'unknown'} · Snapshot ${data.snapshot}`;actions.append(element('p','rank-change',rankText));
     if(/^NCT\d{8}$/.test(trial.trial_id)){const link=element('a','registry-link','Open registry ↗');link.href=`https://clinicaltrials.gov/study/${trial.trial_id}`;link.target='_blank';link.rel='noopener noreferrer';actions.append(link);}card.append(actions);$('results').append(card);
