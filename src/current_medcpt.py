@@ -353,6 +353,7 @@ def encode(directory,index,model_dir,protocol,monitor,previous_run=None):
         monitor.publish('resume_verified',stage='encoding',completed=count,total=total,source_bytes_covered=covered,
             source_bytes_total=protocol['source_bytes'],resumed_vectors=count,source_percent=round(100*covered/protocol['source_bytes'],4))
         cursor=db.execute('SELECT t.trial_id,t.title,t.conditions,t.summary,t.eligibility FROM identities i JOIN trials t ON t.rowid=i.row_id ORDER BY i.trial_id')
+        initial_count = count
         model=None;new=0;started=time.monotonic();milestone=int(100*covered/protocol['source_bytes'])//10*10
         verified=0
         while rows:=cursor.fetchmany(4):
@@ -404,9 +405,10 @@ def encode(directory,index,model_dir,protocol,monitor,previous_run=None):
             covered += batch_bytes
             new += len(inference)
             percent=100*covered/protocol['source_bytes'];elapsed=time.monotonic()-started
+            processed = count - initial_count
             monitor.update(completed=count,total=total,source_bytes_covered=covered,source_percent=round(percent,4),last_saved_utc=now(),last_trial_id=rows[-1][0],
-                new_this_session=new,session_seconds=round(elapsed,1),trials_per_hour=round(3600*new/elapsed,2),
-                estimated_remaining_hours=round((total-count)/(new/elapsed)/3600,2) if new>=32 else None)
+                new_this_session=new,session_seconds=round(elapsed,1),trials_per_hour=round(3600*processed/elapsed,2),
+                estimated_remaining_hours=round((total-count)*elapsed/(processed*3600),2) if processed>=32 else None)
             if count%32==0 or count==total:monitor.publish('checkpoint_saved')
             if count%256==0:monitor.publish('summary_256')
             reached=min(100,int(percent)//10*10)
