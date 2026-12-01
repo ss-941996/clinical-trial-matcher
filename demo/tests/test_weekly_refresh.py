@@ -1,7 +1,7 @@
 from pathlib import Path
 import pytest
 
-from src import current_data as data, weekly_refresh as weekly
+from src import current_data as data, refresh_dashboard as dash, weekly_refresh as weekly
 
 
 def make_bundle(directory, database, timestamp):
@@ -28,6 +28,11 @@ def test_version_history_rollback_on_failure_and_skip(tmp_path, monkeypatch):
 
     def rehearse(args):
         builds.append(args.run_dir)
+        live = dash.dashboard_state(root)
+        assert live['job']['status'] == 'running' and live['job']['stage'] == 'local_search'
+        args.run_dir.mkdir(parents=True)
+        data.save(args.run_dir / 'progress.json', {'completed': 1, 'total': 2})
+        assert dash.dashboard_state(root)['progress']['completed'] == 1
         make_bundle(args.run_dir, b'next database', timestamp)
         data.save(args.run_dir / 'refresh-plan.json', {'previous_run': str(args.previous_run)})
         data.save(args.run_dir / 'refresh-report.json', {'reused': 1, 'encoded': 1})
@@ -60,6 +65,8 @@ def test_version_history_rollback_on_failure_and_skip(tmp_path, monkeypatch):
     assert (root / data.read(path)['archive']).read_bytes() == b'next database'
     assert (root / 'data/current/by-sha256' / (old_hash + '.sqlite')).read_bytes() == b'previous database'
     assert weekly.refresh(root)['status'] == 'skipped'
+    assert dash.dashboard_state(root)['active']['database_sha256'] == outcome['database_sha256']
+    assert dash.dashboard_state(root)['progress']['completed'] == 1
     (builds[0] / 'serving-bundle/bm25.sqlite').write_bytes(b'corrupted')
     with pytest.raises(ValueError, match='SHA-256'):
         weekly.refresh(root)

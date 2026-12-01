@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trial database refresh</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#18283b;font:16px/1.5 "Segoe UI",sans-serif}
+main{width:min(960px,92vw);margin:3rem auto}h1{font-size:clamp(2rem,5vw,3rem);margin:0}h2{font-size:1.15rem;margin:0 0 .75rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:1rem}
+section{padding:1.25rem 1.5rem;background:white;border:1px solid #d6dfeb;border-radius:12px}
+dl{display:grid;grid-template-columns:1fr 1fr;gap:.45rem 1rem;margin:0}dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+dt,#connection{color:#465970}progress{width:100%;margin-bottom:.75rem;accent-color:#09696c}#error{color:#98242b;overflow-wrap:anywhere}
+</style>
+<main>
+<h1>Trial database refresh</h1>
+<p id="connection" role="status">Connecting to the local worker records…</p>
+<div class="grid">
+<section><h2>Latest run</h2><progress id="bar" aria-label="Vector processing progress" hidden></progress><dl id="run"></dl><p id="error" hidden></p></section>
+<section><h2>Active verified database</h2><dl id="active"></dl></section>
+<section><h2>Snapshot changes</h2><dl id="changes"></dl></section>
+<section><h2>Verification</h2><dl id="verification"></dl></section>
+</div>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const show = (id, fields) => {
+  byId(id).replaceChildren(...fields.flatMap(([label, value]) => {
+    const term = document.createElement('dt'), detail = document.createElement('dd');
+    term.textContent = label;
+    detail.textContent = typeof value === 'number' ? value.toLocaleString() : value ?? '—';
+    return [term, detail];
+  }));
+};
+async function refresh() {
+  try {
+    const response = await fetch('/api/status', {cache: 'no-store'});
+    if (!response.ok) throw Error(response.status);
+    const {job = {}, progress = {}, active = {}, changes = {}, vectors = {}, search = {}} = await response.json();
+    const stage = job.stage === 'local_search' ? progress.stage ?? job.stage : job.stage ?? progress.stage;
+    const updated = job.finished_utc ?? (job.stage === 'local_search' ? progress.observed_utc : null) ?? job.updated_utc ?? progress.observed_utc;
+    byId('connection').textContent = 'Local records · auto-refresh every 3 seconds';
+    show('run', [['Status', job.status ?? progress.stage ?? 'No run recorded'],
+      ['Stage', stage?.replaceAll('_', ' ')], ['Registry release', job.registry_timestamp],
+      ['Worker update', updated ? new Date(updated).toLocaleString() : null],
+      ['Trials processed', progress.completed], ['Expected trials', progress.total]]);
+    const bar = byId('bar');
+    bar.hidden = !(progress.total > 0);
+    bar.max = progress.total || 1;
+    bar.value = progress.completed ?? 0;
+    const error = job.error ?? progress.error;
+    byId('error').hidden = !error;
+    byId('error').textContent = error ?? '';
+    show('active', [['Snapshot', active.snapshot], ['Trials', active.records],
+      ['Database SHA-256', active.database_sha256], ['Source SHA-256', active.source_sha256], ['Index image ID', active.first_local_image_id]]);
+    show('changes', [['Added', changes.added], ['Removed', changes.removed],
+      ['Search text changed', changes.text_changed], ['Metadata only', changes.metadata_only], ['Unchanged', changes.unchanged]]);
+    show('verification', [['Vectors reused', vectors.reused], ['Vectors encoded', vectors.encoded],
+      ['Search candidates', search.candidate_count], ['Search results', search.result_count], ['Verified trial', search.verified_trial]]);
+  } catch {
+    byId('connection').textContent = 'Could not load worker records. Retrying…';
+  } finally {
+    setTimeout(refresh, 3000);
+  }
+}
+refresh();
+</script>
+</html>

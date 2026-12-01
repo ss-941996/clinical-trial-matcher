@@ -83,10 +83,16 @@ def refresh(root=ROOT):
     pointer = state / 'active-local-database.json'
     state.mkdir(parents=True, exist_ok=True)
     with exclusive(state / 'weekly-refresh.lock'):
-        outcome = dict(started_utc=data.now(), stage='check_local_version')
+        outcome = dict(started_utc=data.now(), status='running', stage='check_local_version')
+
+        def publish(**fields):
+            outcome.update(fields, updated_utc=data.now())
+            data.save(state / 'weekly-refresh-result.json', outcome)
+
+        publish()
         try:
             active = get_active(root, pointer)
-            outcome.update(stage='check_registry', previous_database_sha256=active['database_sha256'])
+            publish(stage='check_registry', previous_database_sha256=active['database_sha256'])
             registry = data.request('version')
             timestamp = registry['dataTimestamp']
             outcome['registry_timestamp'] = timestamp
@@ -96,7 +102,7 @@ def refresh(root=ROOT):
             release = data.release_id(registry)
             raw = root / 'data/raw/ctgov'
             raw.mkdir(parents=True, exist_ok=True)
-            outcome['stage'] = 'download'
+            publish(stage='download')
             with exclusive(raw / 'recruiting-download.lock'):
                 receipt_path = raw / release / 'recruiting/snapshot.json'
                 if receipt_path.exists():
@@ -107,7 +113,7 @@ def refresh(root=ROOT):
                     receipt = local_refresh.download(root, active['registry_timestamp'], version=registry)
             run = state / ('refresh-' + release + '-' + receipt['sha256'])
             previous = root / active['run']
-            outcome.update(stage='local_search', run=run.relative_to(root).as_posix())
+            publish(stage='local_search', run=run.relative_to(root).as_posix())
             qa = run / 'local-verification.json'
             plan = run / 'refresh-plan.json'
             if not (qa.exists() and plan.exists() and data.read(qa)['status'] == 'passed'
@@ -116,7 +122,7 @@ def refresh(root=ROOT):
                     and data.read(qa)['bundle_sha256'] == data.sha(run / 'serving-bundle/manifest.json')):
                 local_refresh.rehearse(SimpleNamespace(source=Path(receipt['source']), run_dir=run,
                                        previous_run=previous, snapshot_date=receipt['downloaded_on']))
-            outcome['stage'] = 'local_image'
+            publish(stage='local_image')
             subprocess.run(['pwsh', '-NoProfile', '-File', str(root / 'scripts/sync_hybrid_release.ps1'),
                             '-RunDirectory', str(run)], check=True, cwd=root)
             version = record_version(root, run, active['database_sha256'])

@@ -61,6 +61,33 @@ display ten. Changing collections requires a compatible prepared bundle, not
 application code changes. Any patient description is encoded live at search
 time; trial vectors are prepared once locally.
 
+## Local trial refresh dashboard
+
+From the repository root, start the dashboard in PowerShell:
+
+```powershell
+.\.venv-hybrid\Scripts\python.exe -m src.refresh_dashboard
+```
+
+Open [the local dashboard](http://127.0.0.1:8765). The dashboard uses Python's
+standard library and can also run with `python -m src.refresh_dashboard`.
+
+The page polls the local refresh records every three seconds. The weekly worker
+publishes the current step, and the indexing worker writes trial counts as it
+runs. The page shows the snapshot diff, vector reuse, search verification, and
+the SHA-256 of the active database when those records are available. The HTTP
+server can be stopped with Ctrl+C independently of the refresh.
+
+To run the same refresh manually, start Docker Desktop and run this in a second
+PowerShell window from the repository root:
+
+```powershell
+.\.venv-hybrid\Scripts\python.exe -u -m src.weekly_refresh
+```
+
+The worker checks for a newer registry release before downloading and updates
+the active local database only after search and index-image verification.
+
 ## Legacy lexical recruiting demo refresh (2026-11-18)
 
 The legacy lexical demo corpus contains **65,080 recruiting trials**, from the ClinicalTrials.gov release timestamp **2026-11-17T10:00:05**. All **612,293 registry records** for the selected fields are kept locally. The historical TREC index is unchanged; historical benchmark scores do not evaluate this current recruiting-only collection.
