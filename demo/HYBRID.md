@@ -193,6 +193,28 @@ the registry timestamp, download date, unique-trial count and source checksum.
 Keep both files together for the rehearsal. Older manually exported JSON arrays
 can be rehearsed using their known download date without a registry timestamp.
 
+### Weekly local database refresh
+
+The Monday 17:00 Europe/Berlin automation runs the same command used for
+a manual refresh from the repository root:
+
+    .\.venv-hybrid\Scripts\python.exe -u -m src.weekly_refresh
+
+It compares the registry release timestamp with the active local version.
+For a new release it downloads or resumes the recruiting snapshot, compares
+it with the previous verified run, builds and tests the search bundle, then
+builds the local Docker index image. An interrupted release retains its
+checkpoint. A failed stage leaves the previous accepted version available.
+
+Each verified serving SQLite database is retained byte-for-byte at
+data/current/by-sha256/<sha256>.sqlite. The matching record under
+reports/database-versions/<sha256>.json contains its source and bundle hashes,
+registry timestamp when available, record count, and previous database hash.
+Large data files remain in local storage. The active local version and Docker
+image ID are recorded in data/current/active-local-database.json. Inspect
+data/current/weekly-refresh-result.json for the latest outcome. Hosted releases
+use the separate release procedure below.
+
 ### Synchronize a verified refresh with Docker
 
 After a passing local rehearsal, package the exact verified bundle locally.

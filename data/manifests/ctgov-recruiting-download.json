@@ -1,0 +1,10 @@
+{
+  "release": "ctgov-20261201T100004",
+  "download_manifest": "data/raw/ctgov/ctgov-20261201T100004/recruiting/download.json",
+  "sha256": "69ffd1ff9d2a82547c828b118154db0a036e321ba9c16436b9525abafc890f49",
+  "version": {
+    "apiVersion": "2.0.5",
+    "dataTimestamp": "2026-12-01T10:00:04"
+  },
+  "records": 64869
+}

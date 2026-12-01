@@ -1,0 +1,11 @@
+{
+  "database_sha256": "99462e4fdaae25521b8adc77555416b4525a00eb06e7e6868ecbe0368cd1fcf6",
+  "source_sha256": "afa198248b554be7f5792d200c56b5e23a671c438bc293d6f8f9445f5484383d",
+  "bundle_sha256": "7f2e345e3773a8958ec4b10cba813301279a4bd90c55cd74c02ccbe10d117d8a",
+  "snapshot": "2026-11-19",
+  "registry_timestamp": null,
+  "records": 65160,
+  "run": "data/current/ctgov-download-20261119-medcpt",
+  "previous_database_sha256": null,
+  "archive": "data/current/by-sha256/99462e4fdaae25521b8adc77555416b4525a00eb06e7e6868ecbe0368cd1fcf6.sqlite"
+}

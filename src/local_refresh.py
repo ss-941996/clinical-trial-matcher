@@ -15,8 +15,9 @@ from .current_medcpt import ROOT, exclusive, text_hash
 from .registry_json import studies
 
 
-def download(root, accepted_timestamp):
-    version = current_data.request('version')
+def download(root, accepted_timestamp, *, version=None):
+    if version is None:
+        version = current_data.request('version')
     if version['dataTimestamp'] == accepted_timestamp:
         return {'status': 'skipped', 'dataTimestamp': accepted_timestamp}
     directory, state = current_data.fetch(root, recruiting=True, version=version)
