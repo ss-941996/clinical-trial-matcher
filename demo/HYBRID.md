@@ -164,6 +164,58 @@ For changed text, the report compares the old vector with the newly encoded
 vector at a cosine threshold of **0.95**. The new bundle serves the newly
 encoded vector for every changed trial.
 
+## V2 local refresh rehearsal
+
+From the repository root, rehearse a refresh with a local recruiting JSON array,
+its download date, and a previous completed MedCPT run. Pick a separate output
+directory. Reuse that directory to resume the same input and encoder settings.
+
+```powershell
+& .\.venv-hybrid\Scripts\python.exe -m src.local_refresh rehearse --source $newJson --snapshot-date $newDate --previous-run $previous --run-dir $newRun
+```
+
+The rehearsal writes snapshot-diff.json (NCT IDs by category), refresh-report.json
+(vector reuse and encoding counts), and local-verification.json (outcome, stage
+and search result). It loads the new serving bundle in the app and runs a search
+through the local API. No publication or deployment is part of this command.
+
+The separate fetch command reads /api/v2/version and requests all RECRUITING
+records using the importer's field list and pages of up to 1,000 studies. Run
+it only when a registry download is desired. Pass --accepted-timestamp with
+the exact dataTimestamp from the last verified release to skip a repeat.
+
+```powershell
+& .\.venv-hybrid\Scripts\python.exe -m src.local_refresh fetch
+```
+
+Download output includes recruiting.json and its companion snapshot.json with
+the registry timestamp, download date, unique-trial count and source checksum.
+Keep both files together for the rehearsal. Older manually exported JSON arrays
+can be rehearsed using their known download date without a registry timestamp.
+
+### Synchronize a verified refresh with Docker
+
+After a passing local rehearsal, package the exact verified bundle locally.
+
+    ./scripts/sync_hybrid_release.ps1 -RunDirectory $newRun
+
+The local Docker tag includes the snapshot date and the SHA-256 of manifest.json.
+The manifest covers SQLite, vector shards and the query model. The build verifies
+the payload and the script reads the manifest checksum back from the built image.
+Local-image.json records the source checksum, bundle checksum, local image ID
+and tag. Sync-result.json records the outcome of the last attempt.
+
+When hosted rollout is desired, the same command accepts -Release and
+-PreviousRelease pointing to the last passing Azure verification JSON.
+That mode publishes the verified index image, records its registry digest in
+published-index.json, and targets the existing app image with the new index.
+It checks both deployed digests and performs the hosted search and trial-detail
+checks before writing verified-release.json. A failed rollout attempts to
+restore the previous pair and saves rollback-verification.json after a passing
+recovery check. Use the resulting passing hosted report as the next baseline.
+A data refresh uses the existing app image. Changes to application code follow
+the app-image build and deployment procedure below.
+
 ## Publish the tested hybrid images to GHCR
 
 After testing both images locally, sign in to GHCR with a GitHub token that

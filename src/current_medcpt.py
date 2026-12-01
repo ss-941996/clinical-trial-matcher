@@ -107,12 +107,14 @@ class Monitor:
         if self.stopping():raise InterruptedError('Graceful stop requested; committed batches are saved')
 
 
-def prepare(source,directory,snapshot,monitor):
+def prepare(source,directory,snapshot,monitor,registry_timestamp=None):
     from src.registry_json import studies
     from src.current_data import normalize
     monitor.publish('validating_source',stage='validating_source')
     identity=dict(sha256=digest(source),bytes=source.stat().st_size,snapshot_download_date=snapshot,
         schema='ctgov-json-normalization-v1')
+    if registry_timestamp is not None:
+        identity['registry_release_timestamp'] = registry_timestamp
     if (directory/'source.json').exists() and read(directory/'source.json')!=identity:
         raise RuntimeError('Downloaded source changed; choose a new run directory')
     save(directory/'source.json',identity)
@@ -148,7 +150,7 @@ def prepare(source,directory,snapshot,monitor):
         if expected<1:raise RuntimeError('No recruiting trials in downloaded file')
         if db.execute('SELECT sum(source_bytes) FROM studies').fetchone()[0]!=identity['bytes']:raise RuntimeError('Source byte accounting mismatch')
         profile=dict(records=sum(counts.values()),status_counts=counts,recruiting=expected,source_sha256=identity['sha256'],
-            source_bytes=identity['bytes'],snapshot_download_date=snapshot,registry_release_timestamp=None)
+            source_bytes=identity['bytes'],snapshot_download_date=snapshot,registry_release_timestamp=registry_timestamp)
         save(directory/'data-profile.json',profile)
         monitor.publish('source_validated',stage='building_index',total=expected,profile=profile)
         index=directory/'bm25.sqlite'
@@ -179,8 +181,8 @@ def prepare(source,directory,snapshot,monitor):
                     target.execute('CREATE TABLE IF NOT EXISTS condition_vocabulary(phrase TEXT PRIMARY KEY,df INTEGER NOT NULL)')
                     target.execute('DELETE FROM condition_vocabulary');target.executemany('INSERT INTO condition_vocabulary VALUES (?,?)',sorted(vocab.items()))
                     meta=dict(schema_version=2,records=expected,registry_records=sum(counts.values()),dataset_kind='current-recruiting',
-                        source='ClinicalTrials.gov downloaded JSON',snapshot=snapshot,data_timestamp=None,serving_statuses=['RECRUITING'],
-                        source_sha256=identity['sha256'],collection_notice=f'Recruiting records downloaded {snapshot}; official registry release timestamp is not present in this export. Eligibility unchecked.')
+                        source='ClinicalTrials.gov downloaded JSON',snapshot=snapshot,data_timestamp=registry_timestamp,serving_statuses=['RECRUITING'],
+                        source_sha256=identity['sha256'],collection_notice=(f'Recruiting records downloaded {snapshot}. Eligibility unchecked.' if registry_timestamp else f'Recruiting records downloaded {snapshot}; official registry release timestamp is not present in this export. Eligibility unchecked.'))
                     target.executemany('INSERT OR REPLACE INTO metadata VALUES (?,?)',[(k,json.dumps(v)) for k,v in meta.items()])
                     target.execute("INSERT INTO trials(trials) VALUES('optimize')")
                 target.execute("INSERT INTO trials(trials) VALUES('integrity-check')")
@@ -445,6 +447,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source',type=Path,required=True);parser.add_argument('--run-dir',type=Path,required=True)
     parser.add_argument('--snapshot-date',required=True,help='Download date, not an asserted registry release timestamp')
+    parser.add_argument('--registry-timestamp', help='Official dataTimestamp from the verified registry download')
     parser.add_argument('--model-dir',type=Path,default=ROOT/'models/medcpt-retrieval')
     parser.add_argument('--duty-cycle',type=float,default=.5)
     parser.add_argument('--previous-run',type=Path,help='Completed snapshot directory to reuse for a local refresh')
@@ -465,7 +468,7 @@ def main():
         thread=threading.Thread(target=monitor.heartbeat,daemon=True);thread.start()
         try:
             monitor.publish('started',source_path=str(args.source.resolve()))
-            index,identity,profile=prepare(args.source.resolve(),directory,args.snapshot_date,monitor)
+            index,identity,profile=prepare(args.source.resolve(),directory,args.snapshot_date,monitor,args.registry_timestamp)
             monitor.check();protocol=protocol_for(directory,index,args.model_dir,identity)
             cache=encode(directory,index,args.model_dir,protocol,monitor,previous_run=args.previous_run)
             spec=dict(source_index=str(index),source_index_sha256=digest(index),vector_cache=str(cache),protocol=str(directory/'protocol.json'),

@@ -59,8 +59,13 @@ def request(endpoint,params=None):
 
 def release_id(version):return 'ctgov-'+re.sub(r'[^0-9T]','',version['dataTimestamp'])
 
-def fetch(root):
-    version=request('version');release=release_id(version);directory=root/'data/raw/ctgov'/release
+def fetch(root, *, recruiting=False, version=None):
+    if version is None:
+        version = request('version')
+    release = release_id(version)
+    directory = root / 'data/raw/ctgov' / release
+    if recruiting:
+        directory = directory / 'recruiting'
     directory.mkdir(parents=True,exist_ok=True);path=directory/'download.json'
     state=read(path) if path.exists() else dict(release=release,version=version,fields=FIELDS,page_size=1000,
         source=API+'studies',started_utc=now(),pages=[],complete=False)
@@ -71,6 +76,8 @@ def fetch(root):
         token=state['pages'][-1]['next_token'] if state['pages'] else None
         while not state['pages'] or token:
             params=dict(format='json',pageSize=1000,countTotal='true',fields=FIELDS)
+            if recruiting:
+                params['filter.overallStatus'] = 'RECRUITING'
             if token:params['pageToken']=token
             data=request('studies',params)
             if not isinstance(data.get('studies'),list) or not data['studies']:raise ValueError('Empty or malformed registry page')
@@ -89,7 +96,8 @@ def fetch(root):
         if sum(row['records'] for row in state['pages'])!=state['expected_records']:raise ValueError('Incomplete record count')
         if request('version')!=version:raise ValueError('Source release changed during pagination; do not publish this mixed window')
         state.update(complete=True,completed_utc=now());save(path,state)
-    save(root/'data/manifests/ctgov-download.json',dict(release=release,download_manifest=path.relative_to(root).as_posix(),sha256=sha(path),version=version,records=state['expected_records']))
+    manifest = 'ctgov-recruiting-download.json' if recruiting else 'ctgov-download.json'
+    save(root/'data/manifests'/manifest,dict(release=release,download_manifest=path.relative_to(root).as_posix(),sha256=sha(path),version=version,records=state['expected_records']))
     return directory,state
 
 def normalize(study):

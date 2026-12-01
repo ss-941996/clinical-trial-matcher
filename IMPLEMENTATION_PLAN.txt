@@ -2,7 +2,7 @@ CLINICAL TRIAL MATCHER - IMPLEMENTATION PLAN
 Prepared: 16 November 2026
 
 CURRENT DATA DEMO ROADMAP
-Status checked: 30 November 2026, Berlin time.
+Roadmap updated: 1 December 2026. Azure verification recorded on 30 November.
 
 PHASE 1 - SHIP THE HYBRID DEMO
 1. [x] Configure hybrid retrieval.
@@ -40,53 +40,114 @@ PHASE 1 - SHIP THE HYBRID DEMO
          against its 1 GiB limit.
    - [x] Publish the updated hybrid-v2 app to GHCR and reuse the existing index.
          Digest: sha256:26ec3739417dbb865237fa78e15a3a03b5cba7e326a3391c6abb24f6de0fc666
-6. [ ] Deploy and verify the Azure demo.
-   - [x] Adapt the Bicep template for hybrid retrieval and GHCR.
-         Pin both images by digest. The deployment script prompts for a
-         read-only classic GHCR token for the private packages.
-   - [x] Configure the index image to seed a replica-local EmptyDir. Bundle
-         files are read only for the unprivileged matcher process. Use
-         Container Apps Consumption with zero to one replica and 1 GiB app RAM.
-   - [ ] Deploy and smoke-test readiness, snapshot, trial count, a synthetic
-         hybrid search, and trial details. Record hosted cold and warm timing.
-7. [ ] Record the baseline release.
-   - Record the working Azure revision, image tags and digests, snapshot date,
-     trial count, and smoke-check result as the Phase 2 rollback target.
+6. [x] Deploy and verify the Azure demo.
+   - The 30 November hosted check passed for trial-matcher-hybrid--7hnfv4d.
+     Readiness took 11.52 s after deployment. The first search after readiness
+     took 3.071 s. Three warm searches took 1.685, 1.632 and 1.772 s.
+     The hybrid pipeline returned 10 trials from 200 candidates. Trial detail
+     and registry link checks passed for NCT06246799.
+   - The deployed revision uses the pinned app and index images, with a
+     replica-local index volume and scale set to zero to one replica.
+7. [x] Record the baseline release.
+   - Use reports/current-medcpt-download-v1/azure-trial-matcher-hybrid--7hnfv4d.json
+     as the initial rollback record. It contains the revision, both image
+     digests, the 19 November snapshot, 65,160 trials and the smoke-test result.
+     The corresponding tags are hybrid-v2 and ctgov-20261119-medcpt-v1.
 
 PHASE 2 - REGISTRY REFRESH AND AZURE RELEASE CHECKS
-1. [ ] Automate the post-deploy smoke check.
-   - Accept a revision URL, expected snapshot, trial count, and index version.
-     Retry readiness within a fixed timeout. Check /health/ready and /config,
-     run a synthetic /match, verify a returned trial's details, and record
-     latency plus a clear pass or failure.
-2. [ ] Download and validate the latest recruiting snapshot locally.
-   - Extend src/current_data.py with a recruiting-only scope and resumable
-     download. Read /version, skip processed releases, and fetch all /studies
-     JSON pages with the RECRUITING filter. Verify a consistent release and
-     match the count of unique NCT IDs to the API total. Output the JSON array
-     expected by the importer and retain the previous valid snapshot.
-3. [ ] Compare the two snapshots by NCT ID.
-   - Identify new, removed, text-changed, metadata-only, and unchanged trials.
-     Drop trials that left the recruiting set from both indexes. Reuse vectors
-     when the input text hash and model, tokenizer, and preprocessing match.
-4. [ ] Rebuild and validate both search indexes locally.
-   - Rebuild SQLite for the new recruiting set. Encode cache misses, export
-     matching vector shards, and package the query model and manifest. Verify
-     checksums, identical SQLite and vector trial IDs, and a local smoke search.
-     Keep the deployed release in place if validation fails.
-5. [ ] Publish a fresh index-only image to GHCR.
-   - Add an index-only mode to scripts/publish_hybrid_images.ps1. Build the
-     trial-index service from the validated bundle, use a snapshot-specific
-     tag, and record the new and previous digests. Use the existing -AppOnly
-     mode for app-only releases and keep the current index digest.
-6. [ ] Deploy and verify rollout and rollback.
-   - Create an Azure revision using the same app digest and new index digest.
-     Smoke-test this revision before accepting the refresh. If it fails, restore
-     the prior working revision or redeploy its recorded digests.
-7. [ ] Dry-run the workflow and schedule it weekly.
-   - Verify an already processed release skips work, incomplete downloads
-     cannot reach publishing, and a failed check preserves the last good
-     deployment. Review the initial refresh reports before publishing.
+Goal: replace the recruiting-trial index on a weekly cadence while keeping
+the app image fixed. A refresh is complete when the hosted release passes
+verification and its revision and image digests are recorded.
+
+1. [ ] Make the existing hosted smoke check reusable.
+   - Extract the checks from scripts/deploy_hybrid_demo.ps1 so deployment,
+     refresh and rollback can invoke the same check. Pass the intended URL,
+     revision, image digests, expected snapshot date and trial count.
+   - Check readiness with a timeout, confirm the collection via /config, then
+     submit the fixed synthetic note to /match. Check the pipeline, candidate
+     count, ten unique results, criteria, registry link and component ranks.
+     Take the trial ID from the response so new snapshots can change the ranking.
+   - Rehearse on the Phase 1 baseline. Save pass/fail, failing step, revision,
+     digests and timings. A snapshot or digest mismatch must fail the check.
+
+2. [ ] Fetch a complete recruiting snapshot.
+   - Extend src/current_data.py to give recruiting-only downloads their own
+     checkpoint, filter and field selection. Reuse its version checks, cached
+     pages, checksums and page-token resume logic. Include all importer fields.
+   - If the registry release already passed hosted verification, skip it. If
+     it was downloaded but a later step failed, resume from that step.
+   - Before making the JSON array available to the importer, verify recruiting
+     status, unique NCT IDs, the API total and an unchanged release timestamp.
+     Save the source release, count and checksum alongside the new snapshot.
+
+3. [ ] Compare the new snapshot with the last accepted snapshot.
+   - Join by NCT ID and report added, removed, embedding-text changes,
+     metadata-only changes and unchanged records. Reconcile category totals
+     to both snapshot counts. A trial leaving recruiting counts as removed.
+   - Use the existing MedCPT input hash for text changes. Compare the other
+     served fields separately so a status, site or metadata update can be
+     audited even when the embedding is reusable.
+
+4. [ ] Build and verify the new bundle locally.
+   - Run scripts/run_current_medcpt.ps1 with the new JSON, its snapshot date
+     and -PreviousRun pointing to the previous completed export. The worker
+     already reuses verified vectors and encodes new, changed or invalid ones.
+     Inspect refresh-report.json against the snapshot comparison.
+   - Verify manifest checksums, identical NCT ID sets in SQLite and the
+     vector shards, and agreement with the validated source count. Start the
+     app against this bundle and check search and trial details. Save the
+     bundle identity and local check result before publication.
+
+5. [ ] Publish the validated index image.
+   - Add an index-only path to scripts/publish_hybrid_images.ps1 and build
+     the linux/amd64 index image from the verified bundle. Tag it by snapshot
+     and bundle version. Capture its registry digest and associate it with
+     the source checksum, trial count and unchanged app digest.
+   - Keep the previous accepted image references available for rollback.
+     On retry, reuse a published image when its recorded identity matches.
+
+6. [ ] Deploy, verify and rehearse rollback.
+   - The current template uses single-revision mode. A ready revision may
+     receive traffic before the hosted smoke check completes. Record the
+     previous good digests first, then deploy the same app with the new index.
+   - Verify the intended Azure revision and both digests. Run step 1 with
+     the new snapshot expectations. On success, save a new baseline report.
+     On failure, redeploy the previous digest pair and run step 1 with the
+     previous snapshot expectations. Record the failed rollout and recovery.
+   - Exercise this recovery on a rehearsal deployment before enabling the
+     weekly rollout. Verify the restored snapshot and search response.
+
+7. [ ] Rehearse the full workflow, then enable the weekly schedule.
+   - First run a fresh snapshot through local validation and review its change
+     counts. Exercise an interrupted download, a repeated release, a failed
+     local check and a failed hosted check. Verify where each run resumes and
+     which release remains recorded as accepted.
+   - Once the rehearsal passes, schedule one refresh at a time. Each run
+     records the source release, last completed step, outcome and report path.
+     Use the last verified hosted baseline as the starting point for the next run.
+
+V2 REFRESH SCHEDULE AND AUTOMATION DESIGN (PLANNED)
+Start with Mondays at 17:00 Europe/Berlin after the rollout rehearsal.
+Read the registry dataTimestamp and compare it with the last verified Azure
+release. Report trials entering and leaving recruiting, changed records and
+elapsed time since the last successful refresh. If users need current trial
+availability on each working day, move the trigger to weekdays at 17:00.
+
+```mermaid
+flowchart TD
+    A["Scheduled run"] --> B{"Registry release already verified on Azure?"}
+    B -->|Yes| C["Record skipped run"]
+    B -->|No| D["Download or resume recruiting snapshot"]
+    D --> E{"Stable release, unique IDs and complete count?"}
+    E -->|No| F["Record failure and retry from last valid checkpoint"]
+    E -->|Yes| G["Compare snapshots and rebuild SQLite and MedCPT indexes"]
+    G --> H{"Checksums, trial IDs and local search pass?"}
+    H -->|No| F
+    H -->|Yes| I["Publish index image and deploy with existing app digest"]
+    I --> J{"Hosted revision, snapshot and search pass?"}
+    J -->|Yes| K["Record new verified baseline"]
+    J -->|No| L["Restore prior digests, verify recovery and report failure"]
+```
 
 NOVEMBER 2026 ACADEMIC PAPER - HYBRID CLINICAL TRIAL RETRIEVAL
 Working title: Hybrid Retrieval for Recruiting Clinical Trials Using BM25 and MedCPT.
