@@ -16,5 +16,5 @@
     "hybrid": 200
   },
   "top10_identical_to_saved_benchmark": true,
-  "recall200_status": "Requires relevance judgments at the deeper pool depth."
+  "recall200_status": "Complete. See top200-metrics-gpt62-sol.json."
 }

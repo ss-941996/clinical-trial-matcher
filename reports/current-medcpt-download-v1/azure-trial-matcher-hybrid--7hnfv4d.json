@@ -1,0 +1,25 @@
+{
+  "smoke_test": "passed",
+  "verified_utc": "2026-11-30T13:09:09.6091571Z",
+  "subscription_id": "4699e0ca-6e07-4208-b648-ed4c12c11645",
+  "resource_group": "rg-trial-matcher-demo",
+  "url": "https://trial-matcher-hybrid.kinddesert-1aea63c2.germanywestcentral.azurecontainerapps.io",
+  "revision": "trial-matcher-hybrid--7hnfv4d",
+  "app_image": "ghcr.io/ss-941996/clinical-trial-matcher@sha256:26ec3739417dbb865237fa78e15a3a03b5cba7e326a3391c6abb24f6de0fc666",
+  "index_image": "ghcr.io/ss-941996/clinical-trial-hybrid-index@sha256:0ee5723791b506cce92ca434790565189d3f2cbce8e70d78f9459c328301e60b",
+  "min_replicas": 0,
+  "max_replicas": 1,
+  "pipeline": "lexical_medcpt_rrf",
+  "snapshot": "2026-11-19",
+  "indexed_trials": 65160,
+  "candidate_count": 200,
+  "result_count": 10,
+  "verified_trial_id": "NCT06246799",
+  "readiness_wait_seconds_after_deploy": 11.52,
+  "first_search_seconds_after_readiness": 3.071,
+  "warm_search_seconds": [
+    1.685,
+    1.632,
+    1.772
+  ]
+}

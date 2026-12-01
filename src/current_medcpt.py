@@ -1,7 +1,7 @@
 """Single-core, transactional, resumable MedCPT encoding of a registry download."""
 import argparse
 from collections import Counter
-from contextlib import closing,contextmanager
+from contextlib import ExitStack,closing,contextmanager
 from datetime import datetime,timezone
 import hashlib
 import json
@@ -18,6 +18,7 @@ os.environ['TOKENIZERS_PARALLELISM']='false'
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[1]
 FIELDS={'title':48,'conditions':48,'summary':96,'eligibility':61}
+REFRESH_COSINE_THRESHOLD = 0.95
 
 
 def now():return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -234,6 +235,10 @@ def text_hash(row):return hashlib.sha256(json.dumps(list(row[1:5]),ensure_ascii=
 
 def vector_store(path,protocol_hash):
     db=database(path)
+    schema = db.execute('PRAGMA user_version').fetchone()[0]
+    if schema not in (0, 1):
+        db.close()
+        raise RuntimeError(f'Unsupported embedding cache schema {schema}')
     db.execute('CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS vectors(trial_id TEXT PRIMARY KEY,input_sha256 TEXT,vector BLOB,vector_sha256 TEXT,source_bytes INTEGER,encoded_utc TEXT)')
     old=dict(db.execute('SELECT key,value FROM metadata'))
@@ -244,9 +249,103 @@ def vector_store(path,protocol_hash):
     return db
 
 
-def encode(directory,index,model_dir,protocol,monitor):
+def article_fingerprint(protocol):
+    if protocol.get('schema') != 'current-medcpt-v1':
+        raise RuntimeError('Unsupported article encoding protocol for cache reuse')
+    identity = {
+        'input_layout': protocol['schema'],
+        'fields': protocol['fields'],
+        'max_tokens': protocol['article_max_tokens'],
+        'dimensions': protocol['dimensions'],
+        'vector_format': f'float32-{sys.byteorder}',
+        'model': protocol['onnx_manifests']['article']['onnx_sha256'],
+        'tokenizer': protocol['model_manifests']['article']['files']['tokenizer.json'],
+    }
+    payload = json.dumps(identity, sort_keys=True, separators=(',', ':')).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+@contextmanager
+def previous_vectors(directory, protocol, previous_run):
+    plan_path = directory/'refresh-plan.json'
+    saved_plan = read(plan_path) if plan_path.exists() else None
+    if previous_run is None and saved_plan is None:
+        yield None, None
+        return
+    previous_run = Path(previous_run or saved_plan['previous_run']).resolve()
+    if previous_run == directory.resolve():
+        raise RuntimeError('The previous checkpoint and refresh must use separate run directories')
+    if saved_plan is None and (directory/'vectors.sqlite').exists():
+        raise RuntimeError('Start a refresh in a new run directory')
+
+    protocol_path = previous_run/'protocol.json'
+    old_protocol = read(protocol_path)
+    fingerprint = article_fingerprint(protocol)
+    if article_fingerprint(old_protocol) != fingerprint:
+        raise RuntimeError('Previous article encoder is incompatible with cache reuse')
+    protocol_hash = digest(protocol_path)
+    complete = read(previous_run/'vector-shards/complete.json')
+    if complete['protocol_sha256'] != protocol_hash or complete['index_sha256'] != old_protocol['index_sha256']:
+        raise RuntimeError('Previous checkpoint completion marker does not match its protocol')
+
+    path = previous_run/'vectors.sqlite'
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as previous:
+        previous.execute('BEGIN')
+        schema = previous.execute('PRAGMA user_version').fetchone()[0]
+        if schema not in (0, 1):
+            raise RuntimeError(f'Unsupported previous embedding cache schema {schema}')
+        metadata = dict(previous.execute('SELECT key,value FROM metadata'))
+        if metadata.get('protocol_sha256') != protocol_hash:
+            raise RuntimeError('Previous embedding cache does not match its protocol')
+        if previous.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+            raise RuntimeError('Previous embedding cache failed SQLite integrity check')
+        if previous.execute('SELECT count(*) FROM vectors').fetchone()[0] != complete['records']:
+            raise RuntimeError('Previous embedding cache is incomplete')
+        plan = dict(schema_version=1, previous_run=str(previous_run), previous_protocol_sha256=protocol_hash,
+            previous_cache_sha256=digest(path), article_encoder_sha256=fingerprint,
+            cosine_threshold=REFRESH_COSINE_THRESHOLD)
+        if saved_plan is not None and saved_plan != plan:
+            raise RuntimeError('Refresh source or settings changed; resume with the original checkpoint')
+        if saved_plan is None:
+            save(plan_path, plan)
+        yield previous, plan
+
+
+def cached_rows(db, rows):
+    placeholders = ','.join('?' for _ in rows)
+    records = db.execute(f'SELECT trial_id,input_sha256,vector,vector_sha256 FROM vectors '
+                         f'WHERE trial_id IN ({placeholders})', [row[0] for row in rows])
+    return {trial_id: (text, vector, checksum) for trial_id, text, vector, checksum in records}
+
+
+def valid_vector(blob, checksum):
     import numpy as np
-    with closing(vector_store(directory/'vectors.sqlite',digest(directory/'protocol.json'))) as cache, closing(database(index)) as db, closing(database(directory/'catalog.sqlite')) as catalog:
+
+    return (isinstance(blob, bytes) and len(blob) == 768*4 and hashlib.sha256(blob).hexdigest() == checksum
+            and np.isfinite(np.frombuffer(blob, dtype=np.float32)).all())
+
+
+def vector_cosine(previous, current):
+    import numpy as np
+
+    old = np.frombuffer(previous, dtype=np.float32).astype(np.float64)
+    new = current.astype(np.float64)
+    norm = np.linalg.norm(old)*np.linalg.norm(new)
+    return float(np.clip(np.dot(old, new)/norm, -1., 1.)) if norm else None
+
+
+def encode(directory,index,model_dir,protocol,monitor,previous_run=None):
+    import numpy as np
+    with ExitStack() as stack:
+        previous, refresh = stack.enter_context(previous_vectors(directory, protocol, previous_run))
+        cache = stack.enter_context(closing(vector_store(directory/'vectors.sqlite',digest(directory/'protocol.json'))))
+        db = stack.enter_context(closing(database(index)))
+        catalog = stack.enter_context(closing(database(directory/'catalog.sqlite')))
+        if refresh:
+            with cache:
+                cache.execute('CREATE TABLE IF NOT EXISTS refresh_results('
+                              'trial_id TEXT PRIMARY KEY, outcome TEXT NOT NULL, cosine REAL)')
+                cache.execute('PRAGMA user_version=1')
         count,covered=cache.execute('SELECT count(*),coalesce(sum(source_bytes),0) FROM vectors').fetchone()
         total=db.execute('SELECT count(*) FROM identities').fetchone()[0]
         monitor.publish('resume_verified',stage='encoding',completed=count,total=total,source_bytes_covered=covered,
@@ -256,24 +355,52 @@ def encode(directory,index,model_dir,protocol,monitor):
         verified=0
         while rows:=cursor.fetchmany(4):
             monitor.check();tick=time.process_time()
-            existing={r[0]:r[1:] for r in cache.execute('SELECT trial_id,input_sha256,vector,vector_sha256 FROM vectors WHERE trial_id IN ('+','.join('?' for _ in rows)+')',[r[0] for r in rows])}
+            existing=cached_rows(cache, rows)
             for row in rows:
                 if row[0] in existing:
                     text,blob,checksum=existing[row[0]]
-                    if text!=text_hash(row) or len(blob)!=768*4 or hashlib.sha256(blob).hexdigest()!=checksum or not np.isfinite(np.frombuffer(blob,dtype=np.float32)).all():
+                    if text!=text_hash(row) or not valid_vector(blob, checksum):
                         raise RuntimeError(f'Invalid saved vector for {row[0]}; refusing silent reuse')
             verified+=len(existing)
-            if len(existing)==len(rows):continue
-            if model is None:
-                monitor.publish('loading_article_model',validated_cached_vectors=verified)
-                model=ArticleEncoder(model_dir/'article')
-            values=model.encode(rows)
+            pending = [row for row in rows if row[0] not in existing]
+            if not pending:
+                continue
+            prior = cached_rows(previous, pending) if previous is not None else {}
+            writes = []
+            inference = []
+            for row in pending:
+                trial_id = row[0]
+                current_hash = text_hash(row)
+                if trial_id not in prior:
+                    inference.append((row, current_hash, 'new', None))
+                    continue
+                old_hash, blob, checksum = prior[trial_id]
+                if not valid_vector(blob, checksum):
+                    inference.append((row, current_hash, 'invalid_previous', None))
+                elif old_hash == current_hash:
+                    writes.append((trial_id, current_hash, blob, checksum, 'reused', None))
+                else:
+                    inference.append((row, current_hash, 'changed', blob))
+            if inference:
+                if model is None:
+                    monitor.publish('loading_article_model',validated_cached_vectors=verified)
+                    model=ArticleEncoder(model_dir/'article')
+                values = model.encode([row for row, _, _, _ in inference])
+                for (row, current_hash, outcome, old_blob), value in zip(inference, values, strict=True):
+                    blob = value.tobytes()
+                    cosine = vector_cosine(old_blob, value) if old_blob is not None else None
+                    writes.append((row[0], current_hash, blob, hashlib.sha256(blob).hexdigest(), outcome, cosine))
+            batch_bytes = 0
             with cache:
-                for row,value in zip(rows,values,strict=True):
-                    size=catalog.execute('SELECT source_bytes FROM studies WHERE trial_id=?',(row[0],)).fetchone()[0]
-                    blob=value.tobytes()
-                    cache.execute('INSERT OR REPLACE INTO vectors VALUES (?,?,?,?,?,?)',(row[0],text_hash(row),blob,hashlib.sha256(blob).hexdigest(),size,now()))
-                    if row[0] not in existing:count+=1;new+=1;covered+=size
+                for trial_id, current_hash, blob, checksum, outcome, cosine in writes:
+                    size=catalog.execute('SELECT source_bytes FROM studies WHERE trial_id=?',(trial_id,)).fetchone()[0]
+                    cache.execute('INSERT INTO vectors VALUES (?,?,?,?,?,?)',(trial_id,current_hash,blob,checksum,size,now()))
+                    if refresh:
+                        cache.execute('INSERT INTO refresh_results VALUES (?,?,?)', (trial_id, outcome, cosine))
+                    batch_bytes += size
+            count += len(writes)
+            covered += batch_bytes
+            new += len(inference)
             percent=100*covered/protocol['source_bytes'];elapsed=time.monotonic()-started
             monitor.update(completed=count,total=total,source_bytes_covered=covered,source_percent=round(percent,4),last_saved_utc=now(),last_trial_id=rows[-1][0],
                 new_this_session=new,session_seconds=round(elapsed,1),trials_per_hour=round(3600*new/elapsed,2),
@@ -296,6 +423,21 @@ def encode(directory,index,model_dir,protocol,monitor):
                 stream.flush();os.fsync(stream.fileno())
             temp.replace(dest);shards[dest.name]=digest(dest);offset+=len(rows)
         save(folder/'complete.json',dict(records=total,protocol_sha256=digest(directory/'protocol.json'),index_sha256=digest(index),shards=shards))
+        if refresh:
+            outcomes = dict(cache.execute('SELECT outcome,count(*) FROM refresh_results GROUP BY outcome'))
+            if sum(outcomes.values()) != total:
+                raise RuntimeError('Refresh outcome count differs from the vector count')
+            current_ids = {trial_id for (trial_id,) in db.execute('SELECT trial_id FROM identities')}
+            removed = sum(trial_id not in current_ids for (trial_id,) in previous.execute('SELECT trial_id FROM vectors'))
+            above, below, unmeasured = cache.execute(
+                "SELECT count(CASE WHEN cosine>=? THEN 1 END), count(CASE WHEN cosine<? THEN 1 END), "
+                "count(CASE WHEN cosine IS NULL THEN 1 END) FROM refresh_results WHERE outcome='changed'",
+                (REFRESH_COSINE_THRESHOLD, REFRESH_COSINE_THRESHOLD)).fetchone()
+            reused = outcomes.get('reused', 0)
+            save(directory/'refresh-report.json', dict(**refresh, records=total, reused=reused, encoded=total-reused,
+                new=outcomes.get('new', 0), changed=outcomes.get('changed', 0),
+                invalid_previous=outcomes.get('invalid_previous', 0), removed=removed,
+                cosine_at_or_above_threshold=above, cosine_below_threshold=below, cosine_unmeasured=unmeasured))
     return folder
 
 
@@ -305,9 +447,12 @@ def main():
     parser.add_argument('--snapshot-date',required=True,help='Download date, not an asserted registry release timestamp')
     parser.add_argument('--model-dir',type=Path,default=ROOT/'models/medcpt-retrieval')
     parser.add_argument('--duty-cycle',type=float,default=.5)
+    parser.add_argument('--previous-run',type=Path,help='Completed snapshot directory to reuse for a local refresh')
     parser.add_argument('--clear-stop',action='store_true')
     args=parser.parse_args()
     if not 0<args.duty_cycle<=1:parser.error('duty-cycle must be >0 and <=1')
+    if args.previous_run and args.previous_run.resolve() == args.run_dir.resolve():
+        parser.error('the previous checkpoint and refresh must use separate run directories')
     from experiments.medcpt_hybrid.pilot import cap_single_cpu
     from experiments.medcpt_hybrid.run import low_priority
     cap_single_cpu();low_priority()
@@ -322,7 +467,7 @@ def main():
             monitor.publish('started',source_path=str(args.source.resolve()))
             index,identity,profile=prepare(args.source.resolve(),directory,args.snapshot_date,monitor)
             monitor.check();protocol=protocol_for(directory,index,args.model_dir,identity)
-            cache=encode(directory,index,args.model_dir,protocol,monitor)
+            cache=encode(directory,index,args.model_dir,protocol,monitor,previous_run=args.previous_run)
             spec=dict(source_index=str(index),source_index_sha256=digest(index),vector_cache=str(cache),protocol=str(directory/'protocol.json'),
                 query_model_dir=str(args.model_dir.resolve()/'query'),output_dir=str(directory/'serving-bundle'))
             save(directory/'bundle-spec.json',spec)

@@ -141,6 +141,29 @@ then uses the same bundle paths as in Compose. The volume is reseeded for new
 replicas. Measure the full bundle's startup time and peak app memory before
 choosing Azure resources; the local 1 GiB Compose limit is a starting point.
 
+## Refresh locally with the previous embedding cache
+
+Use a new recruiting JSON snapshot and its download date. Set
+`$newJson` to its path and `$newDate` to its date in `YYYY-MM-DD` format.
+The previous run must have a completed vector export.
+
+```powershell
+$previous = '.\data\current\ctgov-download-20261119-medcpt'
+.\scripts\run_current_medcpt.ps1 -Action Run -Source $newJson -SnapshotDate $newDate -PreviousRun $previous
+```
+
+The worker opens the prior `vectors.sqlite` read only and retains the
+snapshot-specific protocol for resuming the new run. It imports a vector
+when the NCT ID, input hash, encoder fingerprint, and vector checksum agree.
+The fresh SQLite index and vector shards contain only current recruiting IDs.
+The run directory holds the new checkpoint, `serving-bundle/`, and
+`refresh-report.json`. Rerun the same command to resume an interrupted build.
+
+The report counts reused, new, changed, invalid, and removed entries.
+For changed text, the report compares the old vector with the newly encoded
+vector at a cosine threshold of **0.95**. The new bundle serves the newly
+encoded vector for every changed trial.
+
 ## Publish the tested hybrid images to GHCR
 
 After testing both images locally, sign in to GHCR with a GitHub token that

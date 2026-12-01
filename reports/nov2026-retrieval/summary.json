@@ -95,5 +95,48 @@
       "same_first": 37,
       "exact_order": 0
     }
+  },
+  "full_pool_relevance": {
+    "notes": 100,
+    "pairs": 32988,
+    "judge": "gpt-6.2-sol",
+    "grade_counts": {
+      "0": 19898,
+      "2": 4544,
+      "1": 8546
+    },
+    "methods": {
+      "bm25": {
+        "ndcg@10": {
+          "mean": 0.5967175386072916,
+          "notes": 100
+        },
+        "pooled_recall@200": {
+          "mean": 0.740874906616294,
+          "notes": 100
+        }
+      },
+      "medcpt": {
+        "ndcg@10": {
+          "mean": 0.6301819595386317,
+          "notes": 100
+        },
+        "pooled_recall@200": {
+          "mean": 0.8601488852354735,
+          "notes": 100
+        }
+      },
+      "hybrid": {
+        "ndcg@10": {
+          "mean": 0.6825483092743793,
+          "notes": 100
+        },
+        "pooled_recall@200": {
+          "mean": 0.9155594665902768,
+          "notes": 100
+        }
+      }
+    },
+    "report": "top200-metrics-gpt62-sol.json"
   }
 }

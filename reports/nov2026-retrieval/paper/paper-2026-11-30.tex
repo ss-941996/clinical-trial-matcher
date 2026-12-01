@@ -7,7 +7,7 @@
 
 \title{Hybrid Retrieval for Recruiting Clinical Trials\\Using BM25 and MedCPT}
 \author{Research draft}
-\date{30 November 2026}
+\date{1 December 2026}
 
 \newcommand{\stage}[1]{\fbox{\rule{0pt}{1.3em}\shortstack{#1}}}
 
@@ -20,11 +20,11 @@ recruiting records downloaded from ClinicalTrials.gov on 19 November 2026.
 We compare plain BM25, MedCPT dense retrieval, and a hybrid system that fuses
 balanced lexical and MedCPT rankings. Across 100 synthetic notes and three
 timed repetitions, median ranking latency was 293.0, 241.4, and 1,529.4 ms,
-respectively. A blinded, AI-graded pilot on ten notes gave mean nDCG@10 of
-0.572, 0.761, and 0.746. Hybrid recovered all 68 directly relevant pairs
-identified by the pilot within its top 200. The full top-200 pool contains
-32,988 unique note--trial pairs and awaits relevance judgments, so pooled
-Recall@200 remains undetermined.
+respectively. GPT-6.2 Sol graded all 32,988 distinct note--trial pairs in
+the shared top-200 pool with retrieval method and rank hidden. Mean pooled
+Recall@200 was 0.741, 0.860, and 0.916. Mean nDCG@10 was 0.597, 0.630,
+and 0.683, respectively. Hybrid led both relevance metrics, while MedCPT
+had the lowest median ranking latency.
 \end{abstract}
 
 \noindent\textbf{CCS concepts.} Information systems $\rightarrow$ Retrieval
@@ -214,34 +214,59 @@ interval for MedCPT minus BM25 is [0.052, 0.320]. MedCPT led hybrid by
 0.015, with a saved interval of [$-$0.075, 0.101]. The latter interval
 spans zero, leaving the ordering between MedCPT and hybrid uncertain.
 
-\paragraph{Pooled Recall@200.}
+\paragraph{Full-pool relevance.}
 Each of the three methods returned 200 trials for each note, yielding
 60,000 ranked entries before deduplication. The combined pool contains
-32,988 distinct note--trial pairs spanning 23,031 trial IDs. Of the 3,355
-pairs in the ten-note top-200 pool, the pilot graded 195 at depth ten,
-leaving 3,160 deeper pairs without labels. The 68 directly relevant
-pairs in Table~\ref{tab:pilot} were identified in that shallow pool.
-Other relevant trials may be present in the unjudged ranks. To estimate
-pooled Recall@200, grade the full shared top-200 pool and divide each
-method's recovered grade-2 count by the pool's total grade-2 count for
-each note. The prepared GPT-6.2 batches have no returned grades. Full
-100-note Recall@200 and nDCG@10 remain pending.
+32,988 distinct note--trial pairs spanning 23,031 trial IDs. The full-pool
+protocol sends GPT-6.2 Sol the synthetic note, trial title, registered
+conditions, and up to 1,500 characters of the registry summary. Requests
+contain up to 40 trials for one note and omit method, rank, and score.
+We used low reasoning effort and verified that all 877 responses came
+from GPT-6.2 Sol and supplied one valid grade for each requested pair.
+The judge assigned 19,898 grade-0, 8,546 grade-1, and 4,544 grade-2
+labels. Each grade was shared across all three rankings.
+
+For each note, pooled Recall@200 divides the number of grade-2 trials in a
+method's top 200 by the total grade-2 count in the shared pool. The full-pool
+nDCG@10 uses the same linear gains as the pilot and takes its ideal top ten
+from the deeper pool. All 100 notes had a nonzero denominator for both
+metrics. Hybrid led both measures (Table~\ref{tab:full-pool}). Its mean
+gain over MedCPT was 0.052 in nDCG@10 and 0.055 in pooled Recall@200.
+Exploratory paired percentile intervals from 10,000 resamples of notes
+(seed 20261201) were [0.026, 0.079] and [0.036, 0.076] at 95\%,
+respectively. The full evaluation expands the sample and adds summary
+excerpts to the evidence available to the judge.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Method & nDCG@10 & Pooled Recall@200\\
+\midrule
+Plain BM25   & 0.597 & 0.741\\
+MedCPT alone & 0.630 & 0.860\\
+Full hybrid  & 0.683 & 0.916\\
+\bottomrule
+\end{tabular}
+\caption{Mean relevance scores across all 100 synthetic notes. GPT-6.2
+Sol graded the union of the three top-200 rankings for each note.}
+\label{tab:full-pool}
+\end{table}
 
 \section{Conclusion}
 
-BM25, MedCPT, and hybrid produced substantially different candidate lists
-on the same recruiting trial snapshot. Hybrid recovered the most known
-pilot positives at depth 200, and MedCPT had the highest observed pilot
-nDCG@10 and lowest measured median ranking latency. The pilot covers ten
-synthetic notes, uses one AI reviewer with limited evidence, and cannot
-establish the best method at depth 200. Full-pool relevance judgments with
-independent review would strengthen the comparison. The scope is retrieval
-from one frozen registry snapshot.
+Hybrid led pooled Recall@200 and nDCG@10 across the 100-note evaluation.
+MedCPT had the lowest median ranking latency. These findings reflect a
+single registry snapshot, synthetic notes, and judgments by one model
+using selected registry fields. The pooled recall denominator covers
+trials found by at least one method in its top 200. Independent clinical
+review and evaluation on additional snapshots would test whether the
+observed ranking differences generalize.
 
 \paragraph{Reproducibility.}
 The worktree includes the queries and benchmark code under
 \texttt{experiments/nov2026/}, and the protocol, per-run timings, top-200
-rankings, pilot grades, and pooled coverage under
+rankings, pilot grades, full-pool grades, and per-note metrics under
 \texttt{reports/nov2026-retrieval/}.
 
 \begin{thebibliography}{9}\small

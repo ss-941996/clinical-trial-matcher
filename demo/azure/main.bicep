@@ -32,7 +32,11 @@ resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
   location: location
   tags: { purpose: 'portfolio-demo', reviewOn: reviewOn }
   properties: {
-    appLogsConfiguration: { destination: 'none' }
+    // Azure CLI sends nulls for --logs-destination none.
+    appLogsConfiguration: {
+      destination: null
+      logAnalyticsConfiguration: null
+    }
     workloadProfiles: [
       { name: 'Consumption', workloadProfileType: 'Consumption' }
     ]

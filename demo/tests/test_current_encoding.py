@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from src.registry_json import studies
-from src.current_medcpt import Monitor,prepare,encode,save,digest,vector_store,exclusive
+from src.current_medcpt import FIELDS,Monitor,prepare,encode,save,digest,vector_store,exclusive
 
 
 def make_source(path,count):
@@ -81,6 +81,80 @@ def test_resume_refuses_different_protocol(tmp_path):
     path=tmp_path/'vectors.sqlite'
     vector_store(path,'original').close()
     with pytest.raises(RuntimeError,match='another protocol'):vector_store(path,'changed')
+
+
+def test_refresh_reuses_exact_matches_and_resumes_with_drift_report(tmp_path,monkeypatch):
+    old_source, old_run, old_index, monitor = setup_run(tmp_path)
+
+    def make_protocol(run, source, index):
+        protocol = dict(schema='current-medcpt-v1', source_bytes=source.stat().st_size,
+                        source_sha256=digest(source), index_sha256=digest(index), fields=FIELDS,
+                        article_max_tokens=256, dimensions=768,
+                        onnx_manifests={'article': {'onnx_sha256': 'model'}},
+                        model_manifests={'article': {'files': {'tokenizer.json': 'tokenizer'}}})
+        save(run/'protocol.json', protocol)
+        return protocol
+
+    calls = []
+    stop_after_batch = None
+
+    class FakeEncoder:
+        def __init__(self, path):
+            pass
+
+        def encode(self, rows):
+            calls.append([int(row[0][3:]) for row in rows])
+            vectors = np.zeros((len(rows), 768), dtype=np.float32)
+            for row, vector in zip(rows, vectors, strict=True):
+                vector[:2] = {'high drift similarity': (1, .1), 'low drift similarity': (0, 1)}.get(row[1], (1, 0))
+            if stop_after_batch:
+                stop_after_batch.touch()
+            return vectors
+
+    monkeypatch.setattr('src.current_medcpt.ArticleEncoder', FakeEncoder)
+    encode(old_run, old_index, tmp_path, make_protocol(old_run, old_source, old_index), monitor)
+    old_cache = old_run/'vectors.sqlite'
+    with sqlite3.connect(old_cache) as db:
+        db.execute("UPDATE vectors SET vector=x'00' WHERE trial_id='NCT00000004'")
+    prior_digest = digest(old_cache)
+
+    source = tmp_path/'new.json'
+    rows = make_source(source, 7)
+    rows[0]['protocolSection']['statusModule']['lastUpdatePostDateStruct'] = {'date': '2026-11-30'}
+    rows[1]['protocolSection']['identificationModule']['briefTitle'] = 'high drift similarity'
+    rows[2]['protocolSection']['identificationModule']['briefTitle'] = 'low drift similarity'
+    rows[3]['protocolSection']['statusModule']['overallStatus'] = 'COMPLETED'
+    rows.pop(5)
+    source.write_text(json.dumps(rows), encoding='utf-8')
+    run = tmp_path/'refresh'
+    run.mkdir()
+    index, _, _ = prepare(source, run, '2026-11-30', Monitor(run, 1.))
+    protocol = make_protocol(run, source, index)
+
+    calls.clear()
+    stop_after_batch = run/'stop.request'
+    with pytest.raises(InterruptedError):
+        encode(run, index, tmp_path, protocol, Monitor(run, 1.), previous_run=old_run)
+    assert calls == [[1, 2, 4]]
+    stop_after_batch.unlink()
+    stop_after_batch = None
+    encode(run, index, tmp_path, protocol, Monitor(run, 1.))
+    assert calls == [[1, 2, 4], [6]]
+    assert digest(old_cache) == prior_digest
+
+    report = json.loads((run/'refresh-report.json').read_text())
+    counts = {key: report[key] for key in ('records','reused','encoded','new','changed','invalid_previous','removed')}
+    assert counts == dict(records=5, reused=1, encoded=4, new=1, changed=2, invalid_previous=1, removed=2)
+    assert report['cosine_threshold'] == .95
+    assert report['cosine_at_or_above_threshold'] == report['cosine_below_threshold'] == 1
+    with sqlite3.connect(run/'vectors.sqlite') as db:
+        saved = dict(db.execute('SELECT trial_id,vector FROM vectors'))
+        assert set(saved) == {f'NCT{i:08}' for i in (0, 1, 2, 4, 6)}
+        assert np.frombuffer(saved['NCT00000001'], dtype=np.float32)[1] == pytest.approx(.1)
+
+    protocol['onnx_manifests']['article']['onnx_sha256'] = 'different model'
+    with pytest.raises(RuntimeError, match='incompatible'):
+        encode(run, index, tmp_path, protocol, Monitor(run, 1.), previous_run=old_run)
 
 
 def test_import_resume_preserves_exact_record_and_byte_counts(tmp_path):

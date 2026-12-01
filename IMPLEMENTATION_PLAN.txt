@@ -2,102 +2,91 @@ CLINICAL TRIAL MATCHER - IMPLEMENTATION PLAN
 Prepared: 16 November 2026
 
 CURRENT DATA DEMO ROADMAP
-Status checked: 25 November 2026, 15:27 Berlin time.
+Status checked: 30 November 2026, Berlin time.
 
 PHASE 1 - SHIP THE HYBRID DEMO
 1. [x] Configure hybrid retrieval.
-   - Run balanced SQLite keyword search and MedCPT vector search. Combine
-     rankings by NCT ID with weighted reciprocal rank fusion. Keep up to 200
-     candidates and show up to 10 results without a reranker.
+   - Combine balanced SQLite keyword search and MedCPT vector search by NCT ID
+     with weighted reciprocal rank fusion. Keep up to 200 candidates and
+     display up to 10 without a reranker.
 2. [x] Prepare the first registry snapshot.
-   - Validate and import all 65,160 recruiting trials from the 19 November
-     ClinicalTrials.gov download. Record its source, date, and checksum.
-3. [x] Finish the local embeddings and indexes.
-   - At 15:27 Berlin time the worker reported stage: complete with 65,160
-     of 65,160 vectors. The serving bundle manifest is present.
-   - Read progress.json and live.jsonl under
-     data/current/ctgov-download-20261119-medcpt/ for current status.
-   - Done when the worker reports stage: complete and serving-bundle contains
-     bm25.sqlite, the vector shards, query model and tokenizer, and manifest.
-4. [ ] Verify hybrid search locally and add the match explanation.
-   - Start demo/serve_hybrid.py against the new serving bundle. Check readiness
-     and /config, then submit a synthetic note through the UI and /match.
-   - Confirm the response uses hybrid search, returns at most ten unique NCT
-     IDs, and opens trial details. Record cold and warm latency. Check that
-     invalid input gets a useful error.
-   - Add a "Why did this match?" panel using actual matched terms, available
-     keyword and vector ranks, and cited text from the trial record. Label
-     this as evidence for why the trial was retrieved.
-5. [ ] Build, test, and publish the first pair of images to GHCR.
-   - Use demo/compose.hybrid.yaml to build separate linux/amd64 app and index
-     images from the tested app and finished bundle. Record startup time and
-     peak RAM. Verify that a restart and an app-only rebuild reuse the index.
-   - Sign in to GHCR and use scripts/publish_hybrid_images.ps1 to push both.
-     Example initial tags: clinical-trial-matcher:hybrid-v1 and
-     clinical-trial-hybrid-index:ctgov-20261119-medcpt-v1, under
-     ghcr.io/ss-941996/. Record the digest returned for each image.
+   - Validate and import the 65,160 recruiting trials downloaded from
+     ClinicalTrials.gov on 19 November 2026. Record provenance and checksum.
+3. [x] Finish embeddings and package the serving bundle.
+   - All 65,160 vectors were encoded. The bundle contains bm25.sqlite, the
+     vector shards, the query model and tokenizer, and the manifest.
+4. [x] Finish local app verification and add the match explanation.
+   - [x] Check the local Docker app on port 8001. The app reported the
+         19 November snapshot and all 65,160 trials. A synthetic query
+         returned 10 unique results from 200 hybrid candidates in 1.61 s.
+         An empty note returned HTTP 422.
+   - [x] Verify the browser trial-detail flow and measure cold and warm latency.
+         NCT06246799 showed source criteria and the registry link. A cold
+         search after readiness took 4.36 s. Median of five warm searches was
+         2.90 s (range 2.11-3.23 s).
+   - [x] Add the "Why did this match?" panel with the actual balanced keyword
+         and MedCPT ranks. Explicit BM25, fusion, and rerank requests returned
+         HTTP 422 against the hybrid deployment.
+5. [x] Finish Docker verification and record image publication.
+   - [x] Build and publish the two linux/amd64 images to GHCR.
+         App: ghcr.io/ss-941996/clinical-trial-matcher:hybrid-v1
+         Digest: sha256:799efd48fb7fd766c630fe28f31f69f8e22dc0f5b6f0ebfcfacc584d6f242210
+         Index: ghcr.io/ss-941996/clinical-trial-hybrid-index:ctgov-20261119-medcpt-v1
+         Digest: sha256:0ee5723791b506cce92ca434790565189d3f2cbce8e70d78f9459c328301e60b
+   - [x] Verify restart and app-only updates reuse the index. The seed
+         container, named volume, and bundle manifest checksum matched before
+         and after both operations. Readiness took 108.41 s after the app-only
+         update and 69.12 s after restart. Matcher cgroup peak was 463 MiB
+         against its 1 GiB limit.
+   - [x] Publish the updated hybrid-v2 app to GHCR and reuse the existing index.
+         Digest: sha256:26ec3739417dbb865237fa78e15a3a03b5cba7e326a3391c6abb24f6de0fc666
 6. [ ] Deploy and verify the Azure demo.
-   - Adapt the existing keyword-only Bicep template for the hybrid app and
-     configure it to pull from GHCR. Pin the app and index image digests.
-   - Run the index image as an init container that seeds a shared volume.
-     Mount the bundle read only in the app. Use Container Apps Consumption
-     with zero to one replica and size it from the Docker measurements.
-   - Run the first post-deploy smoke check by hand if the runner is still
-     pending. Measure the hosted cold start and confirm a warm search works.
+   - [x] Adapt the Bicep template for hybrid retrieval and GHCR.
+         Pin both images by digest. The deployment script prompts for a
+         read-only classic GHCR token for the private packages.
+   - [x] Configure the index image to seed a replica-local EmptyDir. Bundle
+         files are read only for the unprivileged matcher process. Use
+         Container Apps Consumption with zero to one replica and 1 GiB app RAM.
+   - [ ] Deploy and smoke-test readiness, snapshot, trial count, a synthetic
+         hybrid search, and trial details. Record hosted cold and warm timing.
 7. [ ] Record the baseline release.
-   - Save the Azure revision, published image tags and digests, snapshot date,
-     trial count, and smoke check result. Use this release as the comparison
-     baseline and as the first rollback target for Phase 2.
+   - Record the working Azure revision, image tags and digests, snapshot date,
+     trial count, and smoke-check result as the Phase 2 rollback target.
 
 PHASE 2 - REGISTRY REFRESH AND AZURE RELEASE CHECKS
-1. [ ] Make the post-deploy smoke check repeatable.
-   - Accept the app or revision URL and expected snapshot, trial count, and
-     index version. Use bounded readiness retries so a cold start can finish.
-   - Check /health/ready and /config, confirm the expected version and hybrid
-     pipeline, submit a synthetic note to /match, and verify trial details for
-     a returned NCT ID. Return a clear pass or failure and record latency.
-2. [ ] Download and verify a recruiting snapshot locally.
-   - Extend src/current_data.py with a recruiting-only scope and a separate
-     download checkpoint for that scope. Read /version, skip an already
-     processed release, and fetch all /studies JSON pages with the RECRUITING
-     filter. Retry recoverable errors and retain the previous valid snapshot.
-   - Check that the release timestamp did not change across pagination and
-     that the unique NCT ID count equals the API total. Convert the verified
-     pages to the JSON array the current MedCPT importer expects.
-3. [ ] Compare snapshots by NCT ID.
-   - Count new, removed, text-changed, metadata-only, and unchanged trials.
-     Remove trials that left the recruiting set from both search paths.
-   - Reuse a cached vector when the exact MedCPT input text hash and the model,
-     tokenizer and preprocessing settings match. Encode cache misses locally.
-     Optionally export a CSV of the changes for review.
-4. [ ] Build and validate the refreshed serving bundle locally.
-   - Rebuild SQLite for the new recruiting set. Export matching vector shards
-     and package them with the compatible query model and manifest in a new
-     release directory. Record the registry release and counts.
-   - Verify checksums, equality of SQLite and vector NCT ID sets, and a local
-     synthetic search. A failed or incomplete build leaves the live release
-     in place. Store snapshots and reusable vectors locally. GHCR holds the
-     published index images.
-5. [ ] Add the index-only build and GHCR publish path.
-   - Build only trial-index from the validated bundle in the hybrid Compose
-     file. Give each refresh a new tag based on the snapshot; for example,
-     ghcr.io/ss-941996/clinical-trial-hybrid-index:ctgov-20261130-medcpt-v1.
-   - Add an index-only mode to scripts/publish_hybrid_images.ps1. Push only the
-     new index image to GHCR, record its registry digest, and keep the old tag
-     and digest. For app-only changes, use the existing -AppOnly mode and
-     retain the previously deployed index digest.
-6. [ ] Deploy the refreshed image and prove rollback.
-   - Create an Azure revision that points to the new GHCR index digest and
-     pins the same app digest. A GHCR push alone does not change Azure's live
-     revision. After the init container seeds the bundle, run the smoke check
-     against the new revision and confirm the displayed snapshot and count.
-   - Record both releases. If the new revision fails its smoke check, restore
-     the previous working revision or redeploy its recorded image digests.
-7. [ ] Dry-run and schedule the local job.
-   - Start with a weekly local schedule after a full dry run. Verify that a
-     repeated release skips work, a partial download never reaches publishing,
-     and a failed check preserves the last good deployment. Initially review
-     the refresh report before publishing and deploying each new image.
+1. [ ] Automate the post-deploy smoke check.
+   - Accept a revision URL, expected snapshot, trial count, and index version.
+     Retry readiness within a fixed timeout. Check /health/ready and /config,
+     run a synthetic /match, verify a returned trial's details, and record
+     latency plus a clear pass or failure.
+2. [ ] Download and validate the latest recruiting snapshot locally.
+   - Extend src/current_data.py with a recruiting-only scope and resumable
+     download. Read /version, skip processed releases, and fetch all /studies
+     JSON pages with the RECRUITING filter. Verify a consistent release and
+     match the count of unique NCT IDs to the API total. Output the JSON array
+     expected by the importer and retain the previous valid snapshot.
+3. [ ] Compare the two snapshots by NCT ID.
+   - Identify new, removed, text-changed, metadata-only, and unchanged trials.
+     Drop trials that left the recruiting set from both indexes. Reuse vectors
+     when the input text hash and model, tokenizer, and preprocessing match.
+4. [ ] Rebuild and validate both search indexes locally.
+   - Rebuild SQLite for the new recruiting set. Encode cache misses, export
+     matching vector shards, and package the query model and manifest. Verify
+     checksums, identical SQLite and vector trial IDs, and a local smoke search.
+     Keep the deployed release in place if validation fails.
+5. [ ] Publish a fresh index-only image to GHCR.
+   - Add an index-only mode to scripts/publish_hybrid_images.ps1. Build the
+     trial-index service from the validated bundle, use a snapshot-specific
+     tag, and record the new and previous digests. Use the existing -AppOnly
+     mode for app-only releases and keep the current index digest.
+6. [ ] Deploy and verify rollout and rollback.
+   - Create an Azure revision using the same app digest and new index digest.
+     Smoke-test this revision before accepting the refresh. If it fails, restore
+     the prior working revision or redeploy its recorded digests.
+7. [ ] Dry-run the workflow and schedule it weekly.
+   - Verify an already processed release skips work, incomplete downloads
+     cannot reach publishing, and a failed check preserves the last good
+     deployment. Review the initial refresh reports before publishing.
 
 NOVEMBER 2026 ACADEMIC PAPER - HYBRID CLINICAL TRIAL RETRIEVAL
 Working title: Hybrid Retrieval for Recruiting Clinical Trials Using BM25 and MedCPT.
@@ -110,7 +99,7 @@ Shared with industry Phase 1:
 1. [x] Implement the hybrid retrieval pipeline and verify its design in code.
 2. [x] Validate and import the November snapshot. Build the SQLite FTS5 index.
 3. [x] Finish offline MedCPT encoding and confirm the serving bundle exists.
-4. [ ] Verify live note encoding, fused results, and trial details locally.
+4. [x] Verify live note encoding, fused results, and trial details locally.
        Use the same snapshot and search settings for the app and the paper.
 
 Mermaid diagram of the implemented pipeline:
@@ -165,15 +154,18 @@ Paper presentation:
 
 Paper-only checklist:
 1. [x] Agree on the compact paper scope, five sections, diagram, and two methods.
-2. [ ] Freeze synthetic notes, settings, hardware, and timing protocol.
-3. [ ] Run plain BM25 and full hybrid. Save per-note rankings and timings.
+2. [x] Freeze 100 synthetic notes, settings, hardware, and timing protocol.
+3. [x] Run plain BM25, MedCPT alone, and full hybrid. Save per-note rankings
+       and timings for all three methods.
        Report median and p95 query latency in the main table. Summarize memory,
        index size and build time alongside it. Use overlap to describe ranking
        changes and distinguish per-session encoding time from total build time.
-4. [ ] For relevance claims, pool the top ten from both methods per note and
-       obtain blinded grades. Report nDCG@10 and the paired difference with a
-       confidence interval. Treat recall@200 as a separate deeper judging exercise.
-5. [ ] Write the results and limitations. Finalize the abstract and conclusion.
+4. [ ] Finish full-pool relevance judgments. The ten-note blinded pilot
+       supports preliminary nDCG@10. The top-200 rankings are exported for all
+       100 notes, with 32,988 unique pairs in the pending GPT-6.2 judging pool.
+5. [ ] Finalize the abstract and conclusions after full-pool relevance grading.
+       The dated draft with pilot and benchmark results is in
+       reports/nov2026-retrieval/paper/paper-2026-11-30.tex.
 
 Target sequence agreed 25 November 2026 (Berlin time):
 25 Nov: Finish the bundle, check the app locally, run the paper experiments.

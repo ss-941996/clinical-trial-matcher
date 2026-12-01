@@ -2,7 +2,8 @@ param(
     [ValidateSet('Start','Run','Stop','Status')][string]$Action='Status',
     [string]$Source=(Join-Path $env:USERPROFILE 'Downloads\ctg-studies.json'),
     [string]$SnapshotDate='2026-11-19',
-    [double]$DutyCycle=0.5
+    [double]$DutyCycle=0.5,
+    [string]$PreviousRun
 )
 $ErrorActionPreference='Stop'
 $repoRoot=Split-Path $PSScriptRoot -Parent
@@ -21,16 +22,25 @@ if ($Action -eq 'Stop') {
     return
 }
 if (-not (Test-Path -LiteralPath $Source)) { throw "Downloaded JSON not found: $Source" }
+$previousArgs = @()
+if ($PreviousRun) {
+    $PreviousRun = (Resolve-Path -LiteralPath $PreviousRun).Path
+    $previousArgs = @('--previous-run', $PreviousRun)
+}
 $env:PYTHONDONTWRITEBYTECODE='1'
 if ($Action -eq 'Run') {
     Push-Location -LiteralPath $repoRoot
-    try { & $python -u -m src.current_medcpt --source $Source --run-dir $runDirectory --snapshot-date $SnapshotDate --duty-cycle $DutyCycle --clear-stop }
+    try {
+        & $python -u -m src.current_medcpt --source $Source --run-dir $runDirectory --snapshot-date $SnapshotDate --duty-cycle $DutyCycle --clear-stop @previousArgs
+        if ($LASTEXITCODE -ne 0) { throw "MedCPT worker failed (exit $LASTEXITCODE)." }
+    }
     finally { Pop-Location }
 } else {
     # Start-Process joins its argument array into a Windows command line, so
     # quote filesystem paths explicitly. No shell is launched by the worker.
     $workerArgs=@('-u','-m','src.current_medcpt','--source',('"'+$Source+'"'),'--run-dir',('"'+$runDirectory+'"'),
         '--snapshot-date',$SnapshotDate,'--duty-cycle',$DutyCycle.ToString([Globalization.CultureInfo]::InvariantCulture),'--clear-stop')
+    if ($PreviousRun) { $workerArgs += @('--previous-run', ('"'+$PreviousRun+'"')) }
     $stamp=Get-Date -Format 'yyyyMMdd-HHmmss-ffff'
     $worker=Start-Process -FilePath $python -ArgumentList $workerArgs -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput (Join-Path $runDirectory ($stamp+'.stdout.log')) `
