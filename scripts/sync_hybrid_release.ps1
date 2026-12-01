@@ -6,6 +6,7 @@ param(
     [string]$PreviousRelease
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'verified_hybrid_index.ps1')
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $run = (Resolve-Path $RunDirectory).Path
 $bundle = Join-Path $run 'serving-bundle'
@@ -26,10 +27,13 @@ function Save-Outcome($name, $value) {
     $value | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 -LiteralPath "$target.tmp"
     [IO.File]::Move("$target.tmp", $target, $true)
 }
-function Get-DeployedImages {
+function Get-ReleaseResource {
     $resource = & az resource show --ids $resourceId --api-version 2025-07-01 --only-show-errors -o json
     if ($LASTEXITCODE -ne 0) { throw 'Azure revision lookup failed.' }
-    $properties = ($resource | ConvertFrom-Json).properties
+    $resource | ConvertFrom-Json
+}
+function Get-DeployedImages {
+    $properties = (Get-ReleaseResource).properties
     [pscustomobject]@{
         app = ($properties.template.containers | Where-Object name -eq 'matcher').image
         index = ($properties.template.initContainers | Where-Object name -eq 'seed-index').image
@@ -37,8 +41,10 @@ function Get-DeployedImages {
     }
 }
 function Test-Deployment($revision, $index, $snapshot, $count) {
-    & (Join-Path $PSScriptRoot 'test_hybrid_release.ps1') -ResourceGroup $old.resource_group -AppName $appName `
+    $report = & (Join-Path $PSScriptRoot 'test_hybrid_release.ps1') -ResourceGroup $old.resource_group -AppName $appName `
         -ExpectedRevision $revision -AppImage $old.app_image -IndexImage $index -ExpectedSnapshot $snapshot -ExpectedTrialCount $count
+    Set-VerifiedHybridIndex (Get-ReleaseResource) $report
+    $report
 }
 function Set-Deployment($index, $snapshot, $count) {
     & (Join-Path $PSScriptRoot 'deploy_hybrid_demo.ps1') -ResourceGroup $old.resource_group -AppName $appName `

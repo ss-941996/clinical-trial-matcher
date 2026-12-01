@@ -216,6 +216,15 @@ recovery check. Use the resulting passing hosted report as the next baseline.
 A data refresh uses the existing app image. Changes to application code follow
 the app-image build and deployment procedure below.
 
+A successful hosted index deployment or rollback merges the
+`verified-hybrid-index` tag onto the Container App. The tag holds the pinned
+index digest, snapshot date and trial count together. The identity running
+the index release needs permission to update Azure resource tags. An app-only
+push reads this record before updating the matcher and uses it to check the
+hosted collection after rollout. Missing or mismatched metadata for a refreshed
+index stops the update. The original November deployment can bootstrap from
+its checked-in passing report when its hostname and exact index digest match.
+
 ## Publish the tested hybrid images to GHCR
 
 After testing both images locally, sign in to GHCR with a GitHub token that

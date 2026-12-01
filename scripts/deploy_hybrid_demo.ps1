@@ -21,6 +21,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'verified_hybrid_index.ps1')
 
 function Invoke-Azure {
     & az @args --only-show-errors
@@ -29,14 +30,15 @@ function Invoke-Azure {
     }
 }
 
-function Get-HybridAzureApp {
+function Get-HybridAzureResource {
     $resource = Invoke-Azure resource show --resource-group $ResourceGroup --name $AppName `
         --resource-type 'Microsoft.App/containerApps' --api-version 2025-07-01 -o json | ConvertFrom-Json
-    $resource.properties
+    $resource
 }
 
 function Update-HybridAppImage {
-    $details = Get-HybridAzureApp
+    $resource = Get-HybridAzureResource
+    $details = $resource.properties
     $matcher = $details.template.containers | Where-Object name -eq 'matcher'
     $index = $details.template.initContainers | Where-Object name -eq 'seed-index'
     $pipeline = $matcher.env | Where-Object name -eq 'TRIAL_PIPELINE'
@@ -48,12 +50,17 @@ function Update-HybridAppImage {
         throw 'The existing Container App must have the hybrid pipeline, a pinned hybrid index, and 0–1 replicas in single-revision mode.'
     }
 
-    Write-Host "Using deployed index $($index.image)."
+    $verified = Get-VerifiedHybridIndex $resource
+    if (($checkSnapshot -and $ExpectedSnapshot -ne $verified.snapshot) -or
+        ($checkCount -and $ExpectedTrialCount -ne $verified.indexed_trials)) {
+        throw 'Explicit expectations differ from the last verified index release.'
+    }
+    Write-Host "Using verified index $($index.image), snapshot $($verified.snapshot), $($verified.indexed_trials) trials."
     if ($matcher.image -ne $AppImage) {
         Invoke-Azure containerapp update --resource-group $ResourceGroup --name $AppName `
             --container-name matcher --image $AppImage -o none
     }
-    @{ Url = "https://$fqdn"; IndexImage = $index.image }
+    $verified
 }
 
 function Get-GhcrDockerCredential {
@@ -171,19 +178,25 @@ function Deploy-HybridInfrastructure {
 }
 
 if ($UpdateAppOnly) {
+    $checkSnapshot = $PSBoundParameters.ContainsKey('ExpectedSnapshot')
+    $checkCount = $PSBoundParameters.ContainsKey('ExpectedTrialCount')
     $release = Update-HybridAppImage
-    $url = $release.Url
-    $IndexImage = $release.IndexImage
+    $IndexImage = $release.index_image
+    $ExpectedSnapshot = $release.snapshot
+    $ExpectedTrialCount = $release.indexed_trials
 } else {
     $account = Invoke-Azure account show -o json | ConvertFrom-Json
     $url = Deploy-HybridInfrastructure
 }
-$details = Get-HybridAzureApp
+$details = (Get-HybridAzureResource).properties
 $report = & (Join-Path $PSScriptRoot 'test_hybrid_release.ps1') -ResourceGroup $ResourceGroup -AppName $AppName `
     -ExpectedRevision $details.latestRevisionName -AppImage $AppImage -IndexImage $IndexImage `
     -ExpectedSnapshot $ExpectedSnapshot -ExpectedTrialCount $ExpectedTrialCount
 New-Item -ItemType Directory -Force -Path $ReportDirectory | Out-Null
 $baseline = Join-Path $ReportDirectory "azure-$($report.revision).json"
-if (!$UpdateAppOnly) { $report | Add-Member -NotePropertyName subscription_id -NotePropertyValue $account.id }
+if (!$UpdateAppOnly) {
+    $report | Add-Member -NotePropertyName subscription_id -NotePropertyValue $account.id
+    Set-VerifiedHybridIndex (Get-HybridAzureResource) $report
+}
 $report | ConvertTo-Json | Set-Content -LiteralPath $baseline -Encoding utf8
 Write-Host "Passed smoke test for $($report.revision). Baseline saved to $baseline."
