@@ -48,7 +48,7 @@ def read(path):return json.loads(Path(path).read_text(encoding='utf-8'))
 
 
 def database(path):
-    db=sqlite3.connect(path);db.execute('PRAGMA journal_mode=DELETE');db.execute('PRAGMA synchronous=FULL')
+    db=sqlite3.connect(path, uri=True);db.execute('PRAGMA journal_mode=DELETE');db.execute('PRAGMA synchronous=FULL')
     db.execute('PRAGMA cache_size=-16384');db.execute('PRAGMA threads=1');return db
 
 
@@ -107,7 +107,7 @@ class Monitor:
         if self.stopping():raise InterruptedError('Graceful stop requested; committed batches are saved')
 
 
-def prepare(source,directory,snapshot,monitor,registry_timestamp=None):
+def prepare(source,directory,snapshot,monitor,registry_timestamp=None,previous_run=None):
     from src.registry_json import studies
     from src.current_data import normalize
     monitor.publish('validating_source',stage='validating_source')
@@ -118,6 +118,15 @@ def prepare(source,directory,snapshot,monitor,registry_timestamp=None):
     if (directory/'source.json').exists() and read(directory/'source.json')!=identity:
         raise RuntimeError('Downloaded source changed; choose a new run directory')
     save(directory/'source.json',identity)
+    if previous_run:
+        from src.incremental_sqlite import update_catalog, update_index
+        previous_run = Path(previous_run).resolve()
+        if previous_run == directory.resolve():
+            raise ValueError('Previous run must be separate from the candidate')
+        previous_protocol = read(previous_run/'protocol.json')
+        if not (directory/'catalog.sqlite').exists():
+            monitor.publish('applying_catalog_changes', stage='updating_catalog')
+            update_catalog(source, previous_run/'catalog.sqlite', directory/'catalog.sqlite', identity['bytes'], monitor)
     with closing(database(directory/'catalog.sqlite')) as db:
         db.execute('CREATE TABLE IF NOT EXISTS studies(trial_id TEXT PRIMARY KEY,title TEXT,conditions TEXT,brief TEXT,detailed TEXT,eligibility TEXT,status TEXT,minimum TEXT,maximum TEXT,sex TEXT,updated TEXT,posted TEXT,countries TEXT,source_bytes INTEGER)')
         db.execute('CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY,value TEXT)')
@@ -154,7 +163,14 @@ def prepare(source,directory,snapshot,monitor,registry_timestamp=None):
         save(directory/'data-profile.json',profile)
         monitor.publish('source_validated',stage='building_index',total=expected,profile=profile)
         index=directory/'bm25.sqlite'
-        if not index.exists():
+        meta=dict(schema_version=2,records=expected,registry_records=sum(counts.values()),dataset_kind='current-recruiting',
+            source='ClinicalTrials.gov downloaded JSON',snapshot=snapshot,data_timestamp=registry_timestamp,serving_statuses=['RECRUITING'],
+            source_sha256=identity['sha256'],collection_notice=(f'Recruiting records downloaded {snapshot}. Eligibility unchecked.' if registry_timestamp else f'Recruiting records downloaded {snapshot}; official registry release timestamp is not present in this export. Eligibility unchecked.'))
+        if not index.exists() and previous_run:
+            monitor.publish('applying_keyword_changes', stage='updating_keyword_index')
+            changes = update_index(directory, previous_run, previous_protocol['index_sha256'], meta, monitor)
+            save(directory/'keyword-refresh.json', changes)
+        elif not index.exists():
             temporary=directory/'bm25.building.sqlite'
             with closing(database(temporary)) as target:
                 target.execute("CREATE VIRTUAL TABLE IF NOT EXISTS trials USING fts5(trial_id UNINDEXED,title,conditions,summary,eligibility,tokenize='porter unicode61')")
@@ -180,9 +196,6 @@ def prepare(source,directory,snapshot,monitor,registry_timestamp=None):
                 with target:
                     target.execute('CREATE TABLE IF NOT EXISTS condition_vocabulary(phrase TEXT PRIMARY KEY,df INTEGER NOT NULL)')
                     target.execute('DELETE FROM condition_vocabulary');target.executemany('INSERT INTO condition_vocabulary VALUES (?,?)',sorted(vocab.items()))
-                    meta=dict(schema_version=2,records=expected,registry_records=sum(counts.values()),dataset_kind='current-recruiting',
-                        source='ClinicalTrials.gov downloaded JSON',snapshot=snapshot,data_timestamp=registry_timestamp,serving_statuses=['RECRUITING'],
-                        source_sha256=identity['sha256'],collection_notice=(f'Recruiting records downloaded {snapshot}. Eligibility unchecked.' if registry_timestamp else f'Recruiting records downloaded {snapshot}; official registry release timestamp is not present in this export. Eligibility unchecked.'))
                     target.executemany('INSERT OR REPLACE INTO metadata VALUES (?,?)',[(k,json.dumps(v)) for k,v in meta.items()])
                     target.execute("INSERT INTO trials(trials) VALUES('optimize')")
                 target.execute("INSERT INTO trials(trials) VALUES('integrity-check')")
@@ -324,7 +337,7 @@ def valid_vector(blob, checksum):
     import numpy as np
 
     return (isinstance(blob, bytes) and len(blob) == 768*4 and hashlib.sha256(blob).hexdigest() == checksum
-            and np.isfinite(np.frombuffer(blob, dtype=np.float32)).all())
+            and bool(np.isfinite(np.frombuffer(blob, dtype=np.float32)).all()))
 
 
 def vector_cosine(previous, current):
@@ -334,6 +347,29 @@ def vector_cosine(previous, current):
     new = current.astype(np.float64)
     norm = np.linalg.norm(old)*np.linalg.norm(new)
     return float(np.clip(np.dot(old, new)/norm, -1., 1.)) if norm else None
+
+
+def seed_matching_vectors(cache, previous_run, directory, index):
+    """Copy verified exact matches together, avoiding thousands of tiny write transactions."""
+    sources = {'base_vectors': Path(previous_run)/'vectors.sqlite',
+               'next_index': index, 'next_catalog': directory/'catalog.sqlite'}
+    for schema, path in sources.items():
+        cache.execute(f'ATTACH DATABASE ? AS {schema}', (path.resolve().as_uri()+'?mode=ro',))
+    cache.create_function('input_hash', 4, lambda *fields: text_hash((None,*fields)), deterministic=True)
+    cache.create_function('vector_valid', 2, valid_vector, deterministic=True)
+    try:
+        with cache:
+            cache.execute("""INSERT INTO main.vectors
+                SELECT p.trial_id,p.input_sha256,p.vector,p.vector_sha256,n.source_bytes,p.encoded_utc
+                FROM next_index.identities i JOIN next_index.trials t ON t.rowid=i.row_id
+                JOIN base_vectors.vectors p ON p.trial_id=i.trial_id
+                JOIN next_catalog.studies n ON n.trial_id=i.trial_id
+                WHERE p.input_sha256=input_hash(t.title,t.conditions,t.summary,t.eligibility)
+                  AND vector_valid(p.vector,p.vector_sha256)""")
+            cache.execute("INSERT INTO main.refresh_results SELECT trial_id,'reused',NULL FROM main.vectors")
+    finally:
+        for schema in reversed(sources):
+            cache.execute(f'DETACH DATABASE {schema}')
 
 
 def encode(directory,index,model_dir,protocol,monitor,previous_run=None):
@@ -348,6 +384,9 @@ def encode(directory,index,model_dir,protocol,monitor,previous_run=None):
                 cache.execute('CREATE TABLE IF NOT EXISTS refresh_results('
                               'trial_id TEXT PRIMARY KEY, outcome TEXT NOT NULL, cosine REAL)')
                 cache.execute('PRAGMA user_version=1')
+            if not cache.execute('SELECT 1 FROM vectors LIMIT 1').fetchone():
+                monitor.publish('copying_verified_vectors', stage='reusing_vectors')
+                seed_matching_vectors(cache, refresh['previous_run'], directory, index)
         count,covered=cache.execute('SELECT count(*),coalesce(sum(source_bytes),0) FROM vectors').fetchone()
         total=db.execute('SELECT count(*) FROM identities').fetchone()[0]
         monitor.publish('resume_verified',stage='encoding',completed=count,total=total,source_bytes_covered=covered,
@@ -404,7 +443,7 @@ def encode(directory,index,model_dir,protocol,monitor,previous_run=None):
             count += len(writes)
             covered += batch_bytes
             new += len(inference)
-            percent=100*covered/protocol['source_bytes'];elapsed=time.monotonic()-started
+            percent=100*covered/protocol['source_bytes'];elapsed=max(time.monotonic()-started, 1e-6)
             processed = count - initial_count
             monitor.update(completed=count,total=total,source_bytes_covered=covered,source_percent=round(percent,4),last_saved_utc=now(),last_trial_id=rows[-1][0],
                 new_this_session=new,session_seconds=round(elapsed,1),trials_per_hour=round(3600*processed/elapsed,2),
@@ -470,7 +509,7 @@ def main():
         thread=threading.Thread(target=monitor.heartbeat,daemon=True);thread.start()
         try:
             monitor.publish('started',source_path=str(args.source.resolve()))
-            index,identity,profile=prepare(args.source.resolve(),directory,args.snapshot_date,monitor,args.registry_timestamp)
+            index,identity,profile=prepare(args.source.resolve(),directory,args.snapshot_date,monitor,args.registry_timestamp,args.previous_run)
             monitor.check();protocol=protocol_for(directory,index,args.model_dir,identity)
             cache=encode(directory,index,args.model_dir,protocol,monitor,previous_run=args.previous_run)
             spec=dict(source_index=str(index),source_index_sha256=digest(index),vector_cache=str(cache),protocol=str(directory/'protocol.json'),

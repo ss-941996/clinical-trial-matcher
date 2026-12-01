@@ -270,3 +270,7 @@ release that reuses the same published index image, run:
 The packages can stay private with GHCR pull credentials configured in Azure.
 The existing Azure template is for the keyword-only demo and still needs to be
 adapted for these hybrid images.
+
+### Weekly incremental updates
+
+The local weekly runner compares the new recruiting snapshot with the last accepted snapshot by NCT ID before building a candidate. It copies the previous SQLite catalog and keyword index, removes departed trials, inserts entrants, and updates affected search text, condition frequencies and served metadata. For vectors, it copies verified exact matches and encodes entrants and trials with changed search inputs. Local QA checks each ID's encoding decision against the snapshot diff and checks reused vector bytes against the previous cache. A mismatch stops the release before the active database pointer advances. Snapshot download, integrity checks, bundle export and local image packaging still cover the complete version.

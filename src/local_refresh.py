@@ -86,6 +86,23 @@ def compare(previous, source):
     return dict(previous_count=previous_count, current_count=len(seen), counts=counts, ids=groups), seen
 
 
+def verify_vector_changes(directory, previous, groups):
+    expected = {trial: outcome for category, outcome in (
+        ('added', 'new'), ('text_changed', 'changed'), ('metadata_only', 'reused'), ('unchanged', 'reused'))
+        for trial in groups[category]}
+    with closing(sqlite3.connect((directory / 'vectors.sqlite').resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        db.execute('ATTACH DATABASE ? AS old', ((previous / 'vectors.sqlite').resolve().as_uri() + '?mode=ro',))
+        actual = dict(db.execute('SELECT trial_id,outcome FROM refresh_results'))
+        if actual != expected:
+            raise ValueError('Embedding decisions differ from the snapshot diff')
+        changed = db.execute("""SELECT r.trial_id FROM refresh_results r
+            LEFT JOIN vectors n USING(trial_id) LEFT JOIN old.vectors p USING(trial_id)
+            WHERE r.outcome='reused' AND (n.vector IS NULL OR n.vector IS NOT p.vector
+                  OR n.input_sha256 IS NOT p.input_sha256) LIMIT 1""").fetchone()
+        if changed:
+            raise ValueError(f'Reused embedding differs from its verified parent for {changed[0]}')
+
+
 def check_bundle(directory, expected_ids, snapshot, registry_timestamp=None):
     from demo.app.retrieval import Engine
     from demo.app.main import create_app
@@ -147,6 +164,7 @@ def rehearse(args):
             if current_data.read(directory / 'progress.json')['stage'] != 'complete':
                 raise RuntimeError('Refresh worker stopped before packaging')
             report['stage'] = 'verify'
+            verify_vector_changes(directory, previous, diff['ids'])
             report['search'] = check_bundle(directory, ids, args.snapshot_date, timestamp)
             report.update(status='passed', stage='complete', source_sha256=current_data.sha(args.source),
                           bundle_sha256=current_data.sha(directory / 'serving-bundle/manifest.json'))
