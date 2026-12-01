@@ -1,0 +1,19 @@
+{
+  "snapshot": "2026-12-01",
+  "comparison": "Incremental candidate against the full build of the same snapshot",
+  "previous_keyword_sha256": "f46559d7a0d42c9f03545d3db4bd2b2db9ac5056de47895e685fab01c13cb425",
+  "reference_keyword_sha256": "d5d11d6ce202a0f076c0d7cb0619432c2c665b8e5652b8ae51a2b432c35386ff",
+  "source_sha256": "afa6cac25aa71dab6ee3a57bd8a9156f6d1e128b2bfb3877078b678291186cd4",
+  "records": 64869,
+  "added": 1055,
+  "removed": 1346,
+  "text_updated": 370,
+  "metadata_updated_including_text_changes": 2607,
+  "rows_compared_in_full": [
+    "trials",
+    "trial_metadata",
+    "condition_vocabulary",
+    "metadata"
+  ],
+  "status": "passed"
+}
