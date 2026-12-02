@@ -51,18 +51,38 @@ function Test-Deployment($revision, $index, $snapshot, $count) {
     $report
 }
 function Set-Deployment($index, $snapshot, $count) {
-    & (Join-Path $PSScriptRoot 'deploy_hybrid_demo.ps1') -ResourceGroup $old.resource_group -AppName $appName `
-        -AppImage $old.app_image -IndexImage $index -ExpectedSnapshot $snapshot -ExpectedTrialCount $count `
-        -Location $location -UseDockerLogin -ReportDirectory (Join-Path $run 'deployment-checks') | Out-Host
-    $current = Get-DeployedImages
-    $checkFile = Join-Path $run "deployment-checks/azure-$($current.revision).json"
-    $check = Get-Content -LiteralPath $checkFile -Raw | ConvertFrom-Json
-    if ($check.smoke_test -ne 'passed' -or $check.app_image -ne $old.app_image -or $check.index_image -ne $index -or
-        $check.snapshot -ne $snapshot -or $check.indexed_trials -ne $count -or
-        $current.app -ne $check.app_image -or $current.index -ne $check.index_image) {
-        throw 'Azure changed after deployment verification.'
+    $resource = Get-ReleaseResource
+    $template = $resource.properties.template
+    $seed = @($template.initContainers | Where-Object name -eq 'seed-index')
+    $app = @($template.containers | Where-Object name -eq 'matcher')
+    if ($resource.properties.configuration.activeRevisionsMode -ne 'Single' -or
+        $seed.Count -ne 1 -or $app.Count -ne 1 -or $app[0].image -ne $old.app_image -or
+        $seed[0].image -notin @($old.index_image, $record.index_image)) {
+        throw 'Azure changed before the index-only update.'
     }
-    $check
+    $seed[0].image = $index
+    $suffix = 'db-' + [guid]::NewGuid().ToString('N').Substring(0, 14)
+    $template | Add-Member -NotePropertyName revisionSuffix -NotePropertyValue $suffix -Force
+    $expectedRevision = "$appName--$suffix"
+    $bodyFile = [IO.Path]::GetTempFileName()
+    try {
+        $body = @{ properties = @{ template = $template } } | ConvertTo-Json -Depth 50
+        [IO.File]::WriteAllText($bodyFile, $body)
+        & az rest --method patch --url "https://management.azure.com${resourceId}?api-version=2025-07-01" `
+            --body "@$bodyFile" --only-show-errors -o none
+        if ($LASTEXITCODE -ne 0) { throw 'Azure index revision update failed.' }
+    } finally {
+        [IO.File]::Delete($bodyFile)
+    }
+    $deadline = [DateTime]::UtcNow.AddMinutes(5)
+    do {
+        $current = Get-DeployedImages
+        if ($current.revision -eq $expectedRevision) {
+            return Test-Deployment $expectedRevision $index $snapshot $count
+        }
+        Start-Sleep -Seconds 5
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'Azure did not expose the requested index revision.'
 }
 
 $version = "ctgov-$($receipt.snapshot)-$hash"
@@ -101,7 +121,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the previous deployment.' }
     $target = $resource | ConvertFrom-Json
     $resourceId = $target.id
-    $location = $target.location
     if ("https://$($target.properties.configuration.ingress.fqdn)" -ne $old.url) { throw 'Baseline targets another app.' }
     $deployed = Get-DeployedImages
     $priorCandidate = Join-Path $run 'published-index.json'

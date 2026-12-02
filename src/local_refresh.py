@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 from . import current_data
-from .current_medcpt import ROOT, exclusive, text_hash
+from .current_medcpt import REFRESH_COSINE_THRESHOLD, ROOT, exclusive, text_hash
 from .registry_json import studies
 
 
@@ -92,13 +92,21 @@ def verify_vector_changes(directory, previous, groups):
         for trial in groups[category]}
     with closing(sqlite3.connect((directory / 'vectors.sqlite').resolve().as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('ATTACH DATABASE ? AS old', ((previous / 'vectors.sqlite').resolve().as_uri() + '?mode=ro',))
-        actual = dict(db.execute('SELECT trial_id,outcome FROM refresh_results'))
+        actual = {}
+        for trial, outcome, cosine in db.execute('SELECT trial_id,outcome,cosine FROM refresh_results'):
+            if outcome in ('changed', 'retained_similar'):
+                retain = cosine is not None and cosine >= REFRESH_COSINE_THRESHOLD
+                if retain != (outcome == 'retained_similar'):
+                    raise ValueError(f'Cosine decision differs from the threshold for {trial}')
+                outcome = 'changed'
+            actual[trial] = outcome
         if actual != expected:
             raise ValueError('Embedding decisions differ from the snapshot diff')
         changed = db.execute("""SELECT r.trial_id FROM refresh_results r
             LEFT JOIN vectors n USING(trial_id) LEFT JOIN old.vectors p USING(trial_id)
-            WHERE r.outcome='reused' AND (n.vector IS NULL OR n.vector IS NOT p.vector
-                  OR n.input_sha256 IS NOT p.input_sha256) LIMIT 1""").fetchone()
+            WHERE r.outcome IN ('reused','retained_similar')
+              AND (n.vector IS NULL OR n.vector IS NOT p.vector
+                   OR (r.outcome='reused' AND n.input_sha256 IS NOT p.input_sha256)) LIMIT 1""").fetchone()
         if changed:
             raise ValueError(f'Reused embedding differs from its verified parent for {changed[0]}')
 

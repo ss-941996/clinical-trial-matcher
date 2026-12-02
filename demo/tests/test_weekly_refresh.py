@@ -1,6 +1,7 @@
 from pathlib import Path
 import pytest
 
+from src import cloud_refresh_checkpoint as checkpoint
 from src import current_data as data, refresh_dashboard as dash, weekly_refresh as weekly
 
 
@@ -78,3 +79,35 @@ def test_version_history_rollback_on_failure_and_skip(tmp_path, monkeypatch):
     (builds[0] / 'serving-bundle/bm25.sqlite').write_bytes(b'corrupted')
     with pytest.raises(ValueError, match='SHA-256'):
         weekly.refresh(root)
+
+
+def test_cloud_checkpoint_roundtrip(tmp_path, monkeypatch):
+    source = tmp_path / 'source'
+    staging = tmp_path / 'staging'
+    restored = tmp_path / 'restored'
+    run = source / 'data/current/example'
+    digest = make_bundle(run, b'checkpoint database', '2026-12-01T10:00:04')
+    weekly.record_version(source, run)
+    data.save(source / 'data/current/active-local-database.json', {'database_sha256': digest})
+    for name in checkpoint.RUN_FILES:
+        path = run / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"previous_run":"/home/example/previous-runs/verified"}')
+    for encoder in ('article', 'query'):
+        model = source / 'models/medcpt-retrieval' / encoder
+        model.mkdir(parents=True)
+        for name in checkpoint.MODEL_FILES:
+            (model / name).write_bytes(b'model fixture')
+
+    monkeypatch.setattr(checkpoint, 'ROOT', source)
+    checkpoint.pack(staging)
+    assert (staging / 'Dockerfile').read_text().splitlines()[0] == 'FROM scratch'
+    assert data.read(staging / 'data/current/example/refresh-report.json') == {'previous_run_name': 'verified'}
+
+    version_file = restored / 'reports/database-versions' / (digest + '.json')
+    data.save(version_file, data.read(source / 'reports/database-versions' / version_file.name))
+    monkeypatch.setattr(checkpoint, 'ROOT', restored)
+    assert checkpoint.unpack(staging)['database_sha256'] == digest
+    pointer = restored / 'data/current/active-local-database.json'
+    assert weekly.get_active(restored, pointer)['database_sha256'] == digest
+    assert (restored / 'data/current/example/vectors.sqlite').is_file()

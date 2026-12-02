@@ -145,12 +145,12 @@ def test_refresh_reuses_exact_matches_and_resumes_with_drift_report(tmp_path,mon
     report = json.loads((run/'refresh-report.json').read_text())
     counts = {key: report[key] for key in ('records','reused','encoded','new','changed','invalid_previous','removed')}
     assert counts == dict(records=5, reused=1, encoded=4, new=1, changed=2, invalid_previous=1, removed=2)
-    assert report['cosine_threshold'] == .95
+    assert report['cosine_threshold'] == .95 and report['retained_similar'] == 1
     assert report['cosine_at_or_above_threshold'] == report['cosine_below_threshold'] == 1
     with sqlite3.connect(run/'vectors.sqlite') as db:
         saved = dict(db.execute('SELECT trial_id,vector FROM vectors'))
         assert set(saved) == {f'NCT{i:08}' for i in (0, 1, 2, 4, 6)}
-        assert np.frombuffer(saved['NCT00000001'], dtype=np.float32)[1] == pytest.approx(.1)
+        assert np.frombuffer(saved['NCT00000001'], dtype=np.float32)[1] == pytest.approx(0.)
 
     protocol['onnx_manifests']['article']['onnx_sha256'] = 'different model'
     with pytest.raises(RuntimeError, match='incompatible'):

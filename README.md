@@ -112,6 +112,94 @@ the stage and error. The verified database archive is keyed by SHA-256.
 To disable the job, run
 `Disable-ScheduledTask -TaskName ClinicalTrialMatcher-WeeklyRefresh`.
 
+## Cloud refresh and Azure index release
+
+The **Refresh recruiting trial index** workflow runs Mondays at 17:00
+Europe/Berlin. It uses the previously verified checkpoint in GHCR, applies the
+registry changes, verifies search and the candidate index image, and deploys
+the index digest to Azure with the current app digest. Azure smoke checks must
+pass before the workflow advances the cloud checkpoint. A failed hosted check
+uses the existing rollback procedure. The refresh and app deployment share a
+concurrency group.
+
+Identical search inputs keep their verified vector bytes without inference.
+New studies get new vectors. For edited search text, the worker computes a
+candidate and compares it with the vector currently served. Cosine similarity
+of at least 0.95 retains the previous bytes. Below 0.95, it stores the new
+vector. The run summary separates exact reuse, inference, and vectors retained
+after comparing candidates.
+
+Use **Actions → Refresh recruiting trial index → Run workflow** to rehearse.
+The manual run defaults to building and verifying only. Select **deploy** to
+publish the verified index and update Azure. Each Actions run has the worker
+statistics and any Azure verification or rollback receipt in its summary.
+
+To seed or restore the cloud checkpoint, run this from a checkout with a
+verified active database and GHCR write access:
+
+```powershell
+$checkpoint = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$digest = & .\.venv-hybrid\Scripts\python.exe -m src.cloud_refresh_checkpoint pack $checkpoint
+docker buildx build --platform linux/amd64 --provenance=false --sbom=false --push `
+  --label org.opencontainers.image.source=https://github.com/ss-941996/clinical-trial-matcher `
+  --tag "ghcr.io/ss-941996/clinical-trial-refresh-state:sha-$digest" `
+  --tag ghcr.io/ss-941996/clinical-trial-refresh-state:active $checkpoint
+```
+
+Grant the repository Actions write access to the checkpoint and index
+packages in GHCR. The workflow reuses the Azure OIDC credentials from the
+app deployment. Disable the Windows schedule after the cloud rollout passes.
+
+### Release flow
+
+```mermaid
+flowchart TD
+    Clock[Monday at 17:00 Berlin or manual workflow] --> State[Restore the verified checkpoint from GHCR]
+    State --> Diff[Compare registry snapshot by NCT ID]
+    Diff --> Verify[Apply index changes and verify search]
+    Verify --> Image[Build and verify the index Docker image]
+    Image --> Registry[Push the index image to GHCR by version]
+    Registry --> Azure[Update Azure with the new index digest and current app digest]
+    Azure --> Smoke{Hosted smoke test passes?}
+    Smoke -->|Yes| Promote[Record deployment and advance the checkpoint]
+    Smoke -->|No| Rollback[Restore and verify the previous digest pair]
+    AppPush[Push to main] --> AppImage[Build and push app image to GHCR]
+    AppImage --> AppAzure[Deploy app digest with the last verified index digest]
+```
+
+If the registry release is already in the checkpoint, the workflow skips index
+generation and verifies whether Azure already serves the matching index digest.
+GitHub may disable public-repository schedules after 60 days without repository
+activity. Re-enable the workflow from the Actions tab if it is disabled.
+
+### GitHub and Azure access
+
+1. In GitHub, open each package's **Package settings → Manage Actions access**
+   and grant `ss-941996/clinical-trial-matcher` **Write** access to
+   `clinical-trial-hybrid-index` and `clinical-trial-refresh-state`. Actions uses
+   its built-in `GITHUB_TOKEN` to pull the checkpoint and publish images.
+2. In the Azure portal, open **Container Apps → trial-matcher-hybrid →
+   Containers → Registries** and check for `ghcr.io`. Confirm that Azure can
+   pull the existing app and index packages. If either is private, use a
+   GitHub classic PAT with `read:packages` and an account that can read both
+   packages. Store it as a Container App secret and use that secret for the
+   registry password. A public package can be pulled anonymously.
+
+   Check the current registry configuration and deployed index with Azure CLI:
+
+   ```powershell
+   az containerapp registry list -g rg-trial-matcher-demo -n trial-matcher-hybrid --query "[].server" -o tsv
+   az containerapp show -g rg-trial-matcher-demo -n trial-matcher-hybrid --query "properties.template.initContainers[?name=='seed-index'].image | [0]" -o tsv
+   ```
+3. In **GitHub repo Settings → Secrets and variables → Actions**, confirm
+   `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` are available.
+   The Azure identity needs the same federated credential for `main` and
+   resource-group deployment permissions used by the app workflow.
+4. Run the workflow manually with **deploy** cleared to test the checkpoint and
+   candidate locally on the runner. With **deploy** selected, its summary
+   records the GHCR digest and Azure smoke-test receipt. Compare the receipt's
+   index digest with the **seed-index** init container on the active Azure revision.
+
 ## Legacy lexical recruiting demo refresh (2026-11-18)
 
 The legacy lexical demo corpus contains **65,080 recruiting trials**, from the ClinicalTrials.gov release timestamp **2026-11-17T10:00:05**. All **612,293 registry records** for the selected fields are kept locally. The historical TREC index is unchanged; historical benchmark scores do not evaluate this current recruiting-only collection.

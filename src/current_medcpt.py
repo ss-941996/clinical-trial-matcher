@@ -431,6 +431,9 @@ def encode(directory,index,model_dir,protocol,monitor,previous_run=None):
                 for (row, current_hash, outcome, old_blob), value in zip(inference, values, strict=True):
                     blob = value.tobytes()
                     cosine = vector_cosine(old_blob, value) if old_blob is not None else None
+                    if cosine is not None and cosine >= REFRESH_COSINE_THRESHOLD:
+                        blob = old_blob
+                        outcome = 'retained_similar'
                     writes.append((row[0], current_hash, blob, hashlib.sha256(blob).hexdigest(), outcome, cosine))
             batch_bytes = 0
             with cache:
@@ -474,11 +477,12 @@ def encode(directory,index,model_dir,protocol,monitor,previous_run=None):
             removed = sum(trial_id not in current_ids for (trial_id,) in previous.execute('SELECT trial_id FROM vectors'))
             above, below, unmeasured = cache.execute(
                 "SELECT count(CASE WHEN cosine>=? THEN 1 END), count(CASE WHEN cosine<? THEN 1 END), "
-                "count(CASE WHEN cosine IS NULL THEN 1 END) FROM refresh_results WHERE outcome='changed'",
+                "count(CASE WHEN cosine IS NULL THEN 1 END) FROM refresh_results WHERE outcome IN ('changed','retained_similar')",
                 (REFRESH_COSINE_THRESHOLD, REFRESH_COSINE_THRESHOLD)).fetchone()
             reused = outcomes.get('reused', 0)
             save(directory/'refresh-report.json', dict(**refresh, records=total, reused=reused, encoded=total-reused,
-                new=outcomes.get('new', 0), changed=outcomes.get('changed', 0),
+                new=outcomes.get('new', 0), changed=outcomes.get('changed', 0) + outcomes.get('retained_similar', 0),
+                retained_similar=outcomes.get('retained_similar', 0),
                 invalid_previous=outcomes.get('invalid_previous', 0), removed=removed,
                 cosine_at_or_above_threshold=above, cosine_below_threshold=below, cosine_unmeasured=unmeasured))
     return folder

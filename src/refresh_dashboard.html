@@ -54,7 +54,8 @@ async function refresh() {
       ['Database SHA-256', active.database_sha256], ['Source SHA-256', active.source_sha256], ['Index image ID', active.first_local_image_id]]);
     show('changes', [['Added', changes.added], ['Removed', changes.removed],
       ['Search text changed', changes.text_changed], ['Metadata only', changes.metadata_only], ['Unchanged', changes.unchanged]]);
-    show('verification', [['Vectors reused', vectors.reused], ['Vectors encoded', vectors.encoded],
+    show('verification', [['Vectors reused without inference', vectors.reused], ['Vectors evaluated by MedCPT', vectors.encoded],
+      ['Prior vectors retained at 0.95', vectors.retained_similar],
       ['Search candidates', search.candidate_count], ['Search results', search.result_count], ['Verified trial', search.verified_trial]]);
   } catch {
     byId('connection').textContent = 'Could not load worker records. Retrying…';

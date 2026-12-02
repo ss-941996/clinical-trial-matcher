@@ -139,6 +139,7 @@ def refresh(root=ROOT):
             for field in ('records', 'source_sha256', 'bundle_sha256', 'vectors_reused', 'vectors_encoded',
                           'search_candidates', 'search_results'):
                 outcome[field] = version[field]
+            outcome['vectors_retained_similar'] = data.read(run / 'refresh-report.json').get('retained_similar', 0)
             return outcome
         except KeyboardInterrupt:
             outcome.update(status='interrupted')
