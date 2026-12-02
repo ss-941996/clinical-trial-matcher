@@ -67,6 +67,14 @@ def test_version_history_rollback_on_failure_and_skip(tmp_path, monkeypatch):
     assert weekly.refresh(root)['status'] == 'skipped'
     assert dash.dashboard_state(root)['active']['database_sha256'] == outcome['database_sha256']
     assert dash.dashboard_state(root)['progress']['completed'] == 1
+    history = root / 'data/current/refresh-history'
+    recorded = {data.read(path)['status']: data.read(path) for path in history.glob('*.json')}
+    assert set(recorded) == {'failed', 'passed', 'skipped'}
+    assert recorded['failed']['stage'] == 'local_image'
+    assert recorded['passed']['vectors_reused'] == 1
+    assert recorded['passed']['vectors_encoded'] == 1
+    assert recorded['passed']['duration_seconds'] >= 0
+    assert recorded['skipped']['reason'] == 'registry_release_unchanged'
     (builds[0] / 'serving-bundle/bm25.sqlite').write_bytes(b'corrupted')
     with pytest.raises(ValueError, match='SHA-256'):
         weekly.refresh(root)

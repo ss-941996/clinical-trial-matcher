@@ -1,0 +1,23 @@
+{
+  "database_sha256": "3d428db2838f70b4dd402d255b7c81816019baf9630d22d1e2c9481ac1a4c91e",
+  "source_sha256": "afa6cac25aa71dab6ee3a57bd8a9156f6d1e128b2bfb3877078b678291186cd4",
+  "bundle_sha256": "b158f79ad4875cde26002a4b9512cf3a0d48472cd7cc949383f5d556f496a394",
+  "snapshot": "2026-12-01",
+  "registry_timestamp": "2026-12-01T10:00:04",
+  "records": 64869,
+  "run": "data/current/refresh-ctgov-20261201T100004-afa6cac25aa71dab6ee3a57bd8a9156f6d1e128b2bfb3877078b678291186cd4",
+  "previous_database_sha256": "99462e4fdaae25521b8adc77555416b4525a00eb06e7e6868ecbe0368cd1fcf6",
+  "first_local_image_id": "sha256:b8524426a69fb81d7676d2c57e61a07ac30a7623f53e351e8f6beb52dea0c950",
+  "changes": {
+    "added": 1055,
+    "removed": 1346,
+    "text_changed": 370,
+    "metadata_only": 2237,
+    "unchanged": 61207
+  },
+  "vectors_reused": 63444,
+  "vectors_encoded": 1425,
+  "search_results": 10,
+  "search_candidates": 200,
+  "archive": "data/current/by-sha256/3d428db2838f70b4dd402d255b7c81816019baf9630d22d1e2c9481ac1a4c91e.sqlite"
+}

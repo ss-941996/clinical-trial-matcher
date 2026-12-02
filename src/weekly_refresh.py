@@ -2,6 +2,9 @@
 from pathlib import Path
 from types import SimpleNamespace
 import json
+import os
+import time
+from uuid import uuid4
 import re
 import shutil
 import subprocess
@@ -83,7 +86,8 @@ def refresh(root=ROOT):
     pointer = state / 'active-local-database.json'
     state.mkdir(parents=True, exist_ok=True)
     with exclusive(state / 'weekly-refresh.lock'):
-        outcome = dict(started_utc=data.now(), status='running', stage='check_local_version')
+        started = time.monotonic()
+        outcome = dict(run_id=uuid4().hex, started_utc=data.now(), status='running', stage='check_local_version')
 
         def publish(**fields):
             outcome.update(fields, updated_utc=data.now())
@@ -97,7 +101,8 @@ def refresh(root=ROOT):
             timestamp = registry['dataTimestamp']
             outcome['registry_timestamp'] = timestamp
             if timestamp == active['registry_timestamp']:
-                outcome.update(status='skipped', database_sha256=active['database_sha256'])
+                outcome.update(status='skipped', reason='registry_release_unchanged',
+                               database_sha256=active['database_sha256'], records=active['records'])
                 return outcome
             release = data.release_id(registry)
             raw = root / 'data/raw/ctgov'
@@ -123,19 +128,27 @@ def refresh(root=ROOT):
                 local_refresh.rehearse(SimpleNamespace(source=Path(receipt['source']), run_dir=run,
                                        previous_run=previous, snapshot_date=receipt['downloaded_on']))
             publish(stage='local_image')
-            subprocess.run(['pwsh', '-NoProfile', '-File', str(root / 'scripts/sync_hybrid_release.ps1'),
+            shell = 'powershell.exe' if os.name == 'nt' else 'pwsh'
+            subprocess.run([shell, '-NoProfile', '-NonInteractive', '-File', str(root / 'scripts/sync_hybrid_release.ps1'),
                             '-RunDirectory', str(run)], check=True, cwd=root)
             version = record_version(root, run, active['database_sha256'])
             image = data.read(run / 'local-image.json')
             data.save(pointer, dict(database_sha256=version['database_sha256'], local_image_id=image['local_image_id']))
             outcome.update(status='passed', stage='complete', database_sha256=version['database_sha256'],
                            changes=version['changes'], local_image_id=image['local_image_id'])
+            for field in ('records', 'source_sha256', 'bundle_sha256', 'vectors_reused', 'vectors_encoded',
+                          'search_candidates', 'search_results'):
+                outcome[field] = version[field]
             return outcome
+        except KeyboardInterrupt:
+            outcome.update(status='interrupted')
+            raise
         except Exception as error:
             outcome.update(status='failed', error=str(error))
             raise
         finally:
-            outcome['finished_utc'] = data.now()
+            outcome.update(finished_utc=data.now(), duration_seconds=round(time.monotonic() - started, 3))
+            data.save(state / 'refresh-history' / (outcome['run_id'] + '.json'), outcome)
             data.save(state / 'weekly-refresh-result.json', outcome)
 
 

@@ -1,4 +1,4 @@
-#requires -Version 7.0
+#requires -Version 5.1
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$RunDirectory,
@@ -24,8 +24,12 @@ function Docker-Output {
 }
 function Save-Outcome($name, $value) {
     $target = Join-Path $run $name
-    $value | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 -LiteralPath "$target.tmp"
-    [IO.File]::Move("$target.tmp", $target, $true)
+    [IO.File]::WriteAllText("$target.tmp", ($value | ConvertTo-Json -Depth 8))
+    if ([IO.File]::Exists($target)) {
+        [IO.File]::Replace("$target.tmp", $target, [Management.Automation.Language.NullString]::Value)
+    } else {
+        [IO.File]::Move("$target.tmp", $target)
+    }
 }
 function Get-ReleaseResource {
     $resource = & az resource show --ids $resourceId --api-version 2025-07-01 --only-show-errors -o json

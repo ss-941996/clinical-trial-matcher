@@ -88,6 +88,30 @@ PowerShell window from the repository root:
 The worker checks for a newer registry release before downloading and updates
 the active local database only after search and index-image verification.
 
+## Schedule the weekly local refresh
+
+From the repository root, register the Windows scheduled task once:
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\install_weekly_refresh.ps1
+Get-ScheduledTaskInfo -TaskName ClinicalTrialMatcher-WeeklyRefresh
+```
+
+The task runs Mondays at 17:00 in the computer's local time zone, under the
+signed-in Windows account. Keep Docker Desktop running during the refresh.
+It runs directly from the repository's Python environment. Rerun the installer
+after moving the checkout or recreating that environment.
+
+`data/current/weekly-refresh-result.json` is the dashboard's live receipt.
+`data/current/refresh-history/` keeps one timestamped result per completed
+attempt, including skips and failures. A successful result records duration,
+trial counts and changes, vector reuse and inference counts, search checks,
+and the database, bundle, source and image identifiers. A failed result records
+the stage and error. The verified database archive is keyed by SHA-256.
+
+To disable the job, run
+`Disable-ScheduledTask -TaskName ClinicalTrialMatcher-WeeklyRefresh`.
+
 ## Legacy lexical recruiting demo refresh (2026-11-18)
 
 The legacy lexical demo corpus contains **65,080 recruiting trials**, from the ClinicalTrials.gov release timestamp **2026-11-17T10:00:05**. All **612,293 registry records** for the selected fields are kept locally. The historical TREC index is unchanged; historical benchmark scores do not evaluate this current recruiting-only collection.
