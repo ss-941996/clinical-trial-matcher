@@ -88,6 +88,10 @@ def test_cloud_checkpoint_roundtrip(tmp_path, monkeypatch):
     run = source / 'data/current/example'
     digest = make_bundle(run, b'checkpoint database', '2026-12-01T10:00:04')
     weekly.record_version(source, run)
+    version_path = Path('reports/database-versions') / (digest + '.json')
+    source_version = source / version_path
+    version_bytes = source_version.read_bytes().replace(b'\r\n', b'\n')
+    source_version.write_bytes(version_bytes.replace(b'\n', b'\r\n'))
     data.save(source / 'data/current/active-local-database.json', {'database_sha256': digest})
     for name in checkpoint.RUN_FILES:
         path = run / name
@@ -104,10 +108,30 @@ def test_cloud_checkpoint_roundtrip(tmp_path, monkeypatch):
     assert (staging / 'Dockerfile').read_text().splitlines()[0] == 'FROM scratch'
     assert data.read(staging / 'data/current/example/refresh-report.json') == {'previous_run_name': 'verified'}
 
-    version_file = restored / 'reports/database-versions' / (digest + '.json')
-    data.save(version_file, data.read(source / 'reports/database-versions' / version_file.name))
+    version_file = restored / version_path
+    version_file.parent.mkdir(parents=True)
+    version_file.write_bytes(version_bytes)
     monkeypatch.setattr(checkpoint, 'ROOT', restored)
     assert checkpoint.unpack(staging)['database_sha256'] == digest
     pointer = restored / 'data/current/active-local-database.json'
     assert weekly.get_active(restored, pointer)['database_sha256'] == digest
     assert (restored / 'data/current/example/vectors.sqlite').is_file()
+
+
+@pytest.mark.parametrize(('relative_path', 'checkout_bytes', 'checkpoint_bytes'), [
+    ('reports/database-versions/report.json', b'{"records": 2}\n', b'{"records": 3}\r\n'),
+    ('data/current/bm25.sqlite', b'payload\n', b'payload\r\n'),
+])
+def test_checkpoint_rejects_conflicting_files(tmp_path, monkeypatch, relative_path,
+                                             checkout_bytes, checkpoint_bytes):
+    monkeypatch.setattr(checkpoint, 'ROOT', tmp_path)
+    destination = tmp_path / relative_path
+    destination.parent.mkdir(parents=True)
+    destination.write_bytes(checkout_bytes)
+    source = tmp_path / 'staged'
+    source.write_bytes(checkpoint_bytes)
+
+    with pytest.raises(ValueError, match='Checkpoint conflicts with checkout file'):
+        checkpoint.link_checkpoint_file(source, destination)
+
+    assert destination.read_bytes() == checkout_bytes

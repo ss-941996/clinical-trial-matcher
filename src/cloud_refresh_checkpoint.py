@@ -15,11 +15,19 @@ RUN_FILES = ('catalog.sqlite', 'bm25.sqlite', 'vectors.sqlite', 'protocol.json',
 
 
 def link_checkpoint_file(source, destination):
-    if Path(destination).exists():
-        if data.sha(source) != data.sha(destination):
-            raise ValueError(f'Checkpoint conflicts with checkout file {destination}')
+    destination = Path(destination)
+    if not destination.exists():
+        os.link(source, destination)
         return
-    os.link(source, destination)
+    if data.sha(source) == data.sha(destination):
+        return
+    if destination.parent == ROOT / 'reports/database-versions':
+        # The Windows report in a checkpoint can use CRLF while Git checks out LF.
+        checkpoint_report = Path(source).read_bytes().replace(b'\r\n', b'\n')
+        checkout_report = destination.read_bytes().replace(b'\r\n', b'\n')
+        if checkpoint_report == checkout_report:
+            return
+    raise ValueError(f'Checkpoint conflicts with checkout file {destination}')
 
 
 def unpack(staging):
