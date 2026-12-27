@@ -85,7 +85,7 @@ def test_configured_pipeline_is_used_when_browser_omits_method(engine):
         assert '<select' not in client.get('/').text
 
 
-def test_hybrid_adds_semantic_only_candidates_without_reranking(engine,monkeypatch):
+def test_hybrid_adds_semantic_only_candidates_without_reranking(engine,monkeypatch,tmp_path):
     calls=[]
     class Semantic:
         def __init__(self,*args):self.ids={'NCT00000001','NCT00000002'}
@@ -93,10 +93,13 @@ def test_hybrid_adds_semantic_only_candidates_without_reranking(engine,monkeypat
             calls.append(count)
             return [('NCT00000002',10.),('NCT00000001',1.)]
     monkeypatch.setattr('app.semantic.SemanticIndex',Semantic)
-    engine.vector_dir='test-bundle';engine.config.update(default_method='hybrid',fusion_balance_weight=2.,semantic_rrf_weight=1.)
+    bundle=tmp_path/'bundle';bundle.mkdir();(bundle/'manifest.json').write_text('{}')
+    engine.vector_dir=bundle;engine.config.update(default_method='hybrid',fusion_balance_weight=2.,semantic_rrf_weight=1.)
     with TestClient(create_app(engine)) as client:
         cfg=client.get('/config').json()
         assert cfg['default_method']=='hybrid' and cfg['semantic_available'] and not cfg['reranking_available']
+        from app.semantic import digest
+        assert cfg['bundle_sha256']==digest(bundle/'manifest.json')
         response=client.post('/match',json={'note':'A patient with diabetes taking metformin.'})
         assert response.status_code==200
         result=response.json()

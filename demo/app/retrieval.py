@@ -72,11 +72,12 @@ class Engine:
                 if counts!={'RECRUITING':self.metadata['records']} or db.execute('SELECT count(*) FROM identities').fetchone()[0]!=self.metadata['records']:raise RuntimeError('Recruiting record count mismatch')
                 self.vocab=dict(db.execute('SELECT phrase,df FROM condition_vocabulary'))
         if self.vector_dir:
-            from .semantic import SemanticIndex
+            from .semantic import SemanticIndex,digest
             self.semantic=SemanticIndex(self.vector_dir,self.index_path)
             with closing(self.connect()) as db:
                 if self.semantic.ids!={r[0] for r in db.execute('SELECT trial_id FROM identities')}:
                     raise RuntimeError('Lexical and semantic trial identities differ')
+            self.bundle_sha256=digest(Path(self.vector_dir)/'manifest.json')
         if self.config.get('default_method')=='hybrid' and self.semantic is None:
             raise RuntimeError('Hybrid search requires a matching MedCPT vector bundle; see demo/HYBRID.md')
         if self.model_dir and self.config.get('default_method')!='hybrid':self.encoder=CrossEncoder(self.model_dir)
@@ -85,6 +86,7 @@ class Engine:
     def dataset_info(self):
         m=self.metadata;current=m.get('dataset_kind')=='current-recruiting'
         return dict(snapshot=m.get('snapshot','2021-04-27'),indexed_trials=m['records'],
+            bundle_sha256=getattr(self,'bundle_sha256',None),
             source=m.get('source','TREC 2021 historical ClinicalTrials.gov snapshot'),
             data_timestamp=m.get('data_timestamp'),serving_statuses=m.get('serving_statuses',[]),
             registry_records=m.get('registry_records',m['records']),historical=not current,

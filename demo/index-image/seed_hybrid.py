@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 
 def verify_bundle(directory: Path) -> dict:
+    directory = directory.resolve()
     manifest = json.loads((directory / 'manifest.json').read_bytes())
     if manifest['schema_version'] != 1:
         raise ValueError('Unsupported serving bundle schema')
@@ -62,8 +63,9 @@ def seed(source: Path, volume: Path) -> str:
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--verify-source', action='store_true')
+    parser.add_argument('--source', type=Path, default=Path('/payload'))
     args = parser.parse_args()
-    source = Path('/payload')
+    source = args.source.resolve()
     if args.verify_source:
         verify_bundle(source)
         print('Verified hybrid image payload.', flush=True)

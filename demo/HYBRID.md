@@ -1,5 +1,9 @@
 # Selected hybrid pipeline (19 November 2026)
 
+For the combined Railway deployment and weekly cloud refresh, see
+[RAILWAY.md](RAILWAY.md). This page retains local research and Compose commands.
+
+
 ```mermaid
 flowchart TD
     P[Patient note] --> L[Balanced lexical search: top 1,000]
@@ -135,11 +139,8 @@ docker compose -f demo/compose.hybrid.yaml up --build -d --no-deps matcher
 ```
 
 Use a new `HYBRID_INDEX_VERSION` for each refreshed bundle so it gets a separate
-image tag and volume. For Azure Container Apps, the same index image can run as
-an init container and seed a shared replica volume mounted at `/data`. The app
-then uses the same bundle paths as in Compose. The volume is reseeded for new
-replicas. Measure the full bundle's startup time and peak app memory before
-choosing Azure resources; the local 1 GiB Compose limit is a starting point.
+image tag and volume. For a public URL, the root Railway Dockerfile copies the
+published index payload directly into the app image. See [Railway](RAILWAY.md).
 
 ## Refresh locally with the previous embedding cache
 
@@ -227,25 +228,11 @@ the payload and the script reads the manifest checksum back from the built image
 Local-image.json records the source checksum, bundle checksum, local image ID
 and tag. Sync-result.json records the outcome of the last attempt.
 
-When hosted rollout is desired, the same command accepts -Release and
--PreviousRelease pointing to the last passing Azure verification JSON.
-That mode publishes the verified index image, records its registry digest in
-published-index.json, and targets the existing app image with the new index.
-It checks both deployed digests and performs the hosted search and trial-detail
-checks before writing verified-release.json. A failed rollout attempts to
-restore the previous pair and saves rollback-verification.json after a passing
-recovery check. Use the resulting passing hosted report as the next baseline.
-A data refresh uses the existing app image. Changes to application code follow
-the app-image build and deployment procedure below.
-
-A successful hosted index deployment or rollback merges the
-`verified-hybrid-index` tag onto the Container App. The tag holds the pinned
-index digest, snapshot date and trial count together. The identity running
-the index release needs permission to update Azure resource tags. An app-only
-push reads this record before updating the matcher and uses it to check the
-hosted collection after rollout. Missing or mismatched metadata for a refreshed
-index stops the update. The original November deployment can bootstrap from
-its checked-in passing report when its hostname and exact index digest match.
+For hosted rollout, use the GitHub **Refresh recruiting trial index** workflow
+with **deploy** selected. It publishes the verified index, tests the combined
+Railway image, commits its digest pin and checks the public API before advancing
+the checkpoint. See [Railway workflow setup](RAILWAY.md). The local sync script
+now only packages/verifies the image; Azure release switches were retired.
 
 ## Publish the tested hybrid images to GHCR
 
@@ -267,9 +254,8 @@ release that reuses the same published index image, run:
 .\scripts\publish_hybrid_images.ps1 -Owner $owner -AppVersion 'hybrid-v2' -AppOnly
 ```
 
-The packages can stay private with GHCR pull credentials configured in Azure.
-The existing Azure template is for the keyword-only demo and still needs to be
-adapted for these hybrid images.
+For Railway builds, check data-package pull access as described in
+[Railway setup](RAILWAY.md). Repository and package visibility are separate.
 
 ### Weekly incremental updates
 

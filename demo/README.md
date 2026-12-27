@@ -1,11 +1,19 @@
 # Clinical Trial Matcher demo
 
+## Share a public Railway link
+
+Use the **root Dockerfile**, not this directory as the Railway service root.
+It includes the existing published hybrid search bundle and model runtime.
+Follow [Railway setup](RAILWAY.md); the local Compose instructions below still
+use their separate data images/volumes. Weekly refresh now hands off to Railway.
+
+
 # Selected hybrid runtime
 
 The new source default combines balanced lexical retrieval with MedCPT vector
 search and weighted RRF; it displays the top ten without a cross-encoder.
 See [HYBRID.md](HYBRID.md) for the verified local pilot and commands.
-The existing Compose/Azure definitions below explicitly use the legacy lexical
+The legacy local Compose definitions below explicitly use the lexical
 configuration and current recruiting index until hybrid packaging is completed.
 
 One search button runs balanced fusion over a versioned **recruiting-only ClinicalTrials.gov index**. The frontend includes four synthetic notes: diabetes, breast cancer, asthma, and knee osteoarthritis. It displays ten candidates, original eligibility text, reported recruiting status, last registry update, and snapshot date. Eligibility is **not assessed**.
@@ -32,7 +40,7 @@ docker compose -f .\demo\compose.images.yaml build matcher
 docker compose -f .\demo\compose.images.yaml up -d --no-build --pull never --no-deps --force-recreate matcher
 ```
 
-The data image and versioned volume are reused. See [index distribution](INDEX-IMAGE.md), [current data](../reports/current-data/README.md), and [Azure preparation](AZURE.md). Images/data are not included in Git; a fresh clone needs published images or a local data build.
+The data image and versioned volume are reused. See [index distribution](INDEX-IMAGE.md), [current data](../reports/current-data/README.md), and [Railway setup](RAILWAY.md). Images/data are not included in Git; a fresh clone needs published images or a local data build.
 
 ## Refresh data locally
 

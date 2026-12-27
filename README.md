@@ -1,6 +1,12 @@
 # Clinical Trial Matcher: patient note → ranked trials
 
-**Status:** The selected source pipeline is balanced lexical + MedCPT vector search, fused with weighted RRF, retaining 200 candidates and displaying ten directly. Its frontend/backend and configurable bundle builder are implemented and locally tested with 5,120 historical trials. The existing Docker/Azure definitions retain the earlier lexical recruiting-data demo until hybrid packaging is completed. Azure is not deployed. Eligibility reasoning is future work.
+**Hosting:** Railway is the supported public demo target. The root Dockerfile
+includes the frontend, API and existing published BM25 + MedCPT data bundle in
+one service. See [Railway setup and weekly refresh](demo/RAILWAY.md).
+GitHub code alone does not contain the large data/model files. Search remains
+balanced lexical + MedCPT, equal-weight RRF, keep 200, display ten; eligibility
+is not assessed. Historical experiments and metrics below retain their original
+collection dates. The hosted app's `/config` reports its actual loaded bundle.
 
 ## Selected hybrid pipeline (2026-11-19)
 
@@ -52,7 +58,7 @@ See [checkpoint guarantees, live logs and stop/resume commands](reports/current-
 | 3. Encode and build indexes locally | In progress; one core, low priority, per-batch durable checkpoints and progress logs |
 | 4. Test the current-data frontend/backend | Pending; the historical pilot is already operational |
 | 5. Package app and matching data Docker images | Pending for the hybrid pipeline |
-| 6. Deploy the tested demo on Azure | Pending; no Azure compute used for encoding |
+| 6. Deploy the tested demo on Railway | See demo/RAILWAY.md; hosted verification required |
 
 Use [the configurable hybrid run/build commands](demo/HYBRID.md) and
 [Step 1 verification](reports/hybrid-configurable-v1/README.md).
@@ -112,93 +118,20 @@ the stage and error. The verified database archive is keyed by SHA-256.
 To disable the job, run
 `Disable-ScheduledTask -TaskName ClinicalTrialMatcher-WeeklyRefresh`.
 
-## Cloud refresh and Azure index release
+## Cloud refresh and Railway index release
 
-The **Refresh recruiting trial index** workflow runs Mondays at 17:00
-Europe/Berlin. It uses the previously verified checkpoint in GHCR, applies the
-registry changes, verifies search and the candidate index image, and deploys
-the index digest to Azure with the current app digest. Azure smoke checks must
-pass before the workflow advances the cloud checkpoint. A failed hosted check
-uses the existing rollback procedure. The refresh and app deployment share a
-concurrency group.
+The existing Monday 17:00 Europe/Berlin GitHub refresh schedule is retained.
+It restores the GHCR checkpoint, refreshes the recruiting collection and cached
+vectors, verifies the candidate, then publishes a digest-pinned data image.
+A bot commit updates the root Dockerfile and `demo/railway-release.json`, which
+triggers Railway's GitHub auto-deploy. Hosted checks compare the exact bundle
+checksum and run synthetic searches before advancing the checkpoint.
 
-Identical search inputs keep their verified vector bytes without inference.
-New studies get new vectors. For edited search text, the worker computes a
-candidate and compares it with the vector currently served. Cosine similarity
-of at least 0.95 retains the previous bytes. Below 0.95, it stores the new
-vector. The run summary separates exact reuse, inference, and vectors retained
-after comparing candidates.
-
-Use **Actions → Refresh recruiting trial index → Run workflow** to rehearse.
-The manual run defaults to building and verifying only. Select **deploy** to
-publish the verified index and update Azure. Each Actions run has the worker
-statistics and any Azure verification or rollback receipt in its summary.
-
-To seed or restore the cloud checkpoint, run this from a checkout with a
-verified active database and GHCR write access:
-
-```powershell
-$checkpoint = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
-$digest = & .\.venv-hybrid\Scripts\python.exe -m src.cloud_refresh_checkpoint pack $checkpoint
-docker buildx build --platform linux/amd64 --provenance=false --sbom=false --push `
-  --label org.opencontainers.image.source=https://github.com/ss-941996/clinical-trial-matcher `
-  --tag "ghcr.io/ss-941996/clinical-trial-refresh-state:sha-$digest" `
-  --tag ghcr.io/ss-941996/clinical-trial-refresh-state:active $checkpoint
-```
-
-Grant the repository Actions write access to the checkpoint and index
-packages in GHCR. The workflow reuses the Azure OIDC credentials from the
-app deployment. Disable the Windows schedule after the cloud rollout passes.
-
-### Release flow
-
-```mermaid
-flowchart TD
-    Clock[Monday at 17:00 Berlin or manual workflow] --> State[Restore the verified checkpoint from GHCR]
-    State --> Diff[Compare registry snapshot by NCT ID]
-    Diff --> Verify[Apply index changes and verify search]
-    Verify --> Image[Build and verify the index Docker image]
-    Image --> Registry[Push the index image to GHCR by version]
-    Registry --> Azure[Update Azure with the new index digest and current app digest]
-    Azure --> Smoke{Hosted smoke test passes?}
-    Smoke -->|Yes| Promote[Record deployment and advance the checkpoint]
-    Smoke -->|No| Rollback[Restore and verify the previous digest pair]
-    AppPush[Push to main] --> AppImage[Build and push app image to GHCR]
-    AppImage --> AppAzure[Deploy app digest with the last verified index digest]
-```
-
-If the registry release is already in the checkpoint, the workflow skips index
-generation and verifies whether Azure already serves the matching index digest.
-GitHub may disable public-repository schedules after 60 days without repository
-activity. Re-enable the workflow from the Actions tab if it is disabled.
-
-### GitHub and Azure access
-
-1. In GitHub, open each package's **Package settings → Manage Actions access**
-   and grant `ss-941996/clinical-trial-matcher` **Write** access to
-   `clinical-trial-hybrid-index` and `clinical-trial-refresh-state`. Actions uses
-   its built-in `GITHUB_TOKEN` to pull the checkpoint and publish images.
-2. In the Azure portal, open **Container Apps → trial-matcher-hybrid →
-   Containers → Registries** and check for `ghcr.io`. Confirm that Azure can
-   pull the existing app and index packages. If either is private, use a
-   GitHub classic PAT with `read:packages` and an account that can read both
-   packages. Store it as a Container App secret and use that secret for the
-   registry password. A public package can be pulled anonymously.
-
-   Check the current registry configuration and deployed index with Azure CLI:
-
-   ```powershell
-   az containerapp registry list -g rg-trial-matcher-demo -n trial-matcher-hybrid --query "[].server" -o tsv
-   az containerapp show -g rg-trial-matcher-demo -n trial-matcher-hybrid --query "properties.template.initContainers[?name=='seed-index'].image | [0]" -o tsv
-   ```
-3. In **GitHub repo Settings → Secrets and variables → Actions**, confirm
-   `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` are available.
-   The Azure identity needs the same federated credential for `main` and
-   resource-group deployment permissions used by the app workflow.
-4. Run the workflow manually with **deploy** cleared to test the checkpoint and
-   candidate locally on the runner. With **deploy** selected, its summary
-   records the GHCR digest and Azure smoke-test receipt. Compare the receipt's
-   index digest with the **seed-index** init container on the active Azure revision.
+Set the repository Actions variable `RAILWAY_APP_URL` once and retain package
+access for `clinical-trial-refresh-state` and `clinical-trial-hybrid-index`.
+See [setup, failure recovery and authentication](demo/RAILWAY.md).
+The workflow no longer logs into Azure or deploys Container Apps. Old deployment
+assets are retained under `archive/azure`; historical reports remain unchanged.
 
 ## Legacy lexical recruiting demo refresh (2026-11-18)
 
@@ -206,7 +139,7 @@ The legacy lexical demo corpus contains **65,080 recruiting trials**, from the C
 
 The frontend has four synthetic examples and one balanced-fusion search action. It shows reported recruiting status, last registry update and snapshot date. Eligibility remains unchecked. That earlier lexical version is model-free; the new hybrid runtime loads its local query encoder and uses no paid inference API.
 
-Local checks passed: sequential data/API/index tests, current-image builds, first volume initialization, four searches, restart, app-container replacement and unchanged index reuse at 0.5 CPU / 1 GiB. See [current migration and operational results](reports/current-data/README.md). The Azure template compiles; **Azure has not been deployed or tested**. See [exact local commands](demo/README.md) and [the low-cost Azure setup](demo/AZURE.md).
+Local checks passed: sequential data/API/index tests, current-image builds, first volume initialization, four searches, restart, app-container replacement and unchanged index reuse at 0.5 CPU / 1 GiB. See [current migration and operational results](reports/current-data/README.md). The earlier Azure template is archived. See [exact local commands](demo/README.md) and [Railway setup](demo/RAILWAY.md).
 
 ## Run the first local Docker version
 
@@ -485,13 +418,15 @@ eligible judgments. Every topic's nDCG and recall are independently checked with
 - [x] Lexical fusion and cross-encoder experiments
 - [x] Docker/Compose files prepared
 - [x] Docker build/run verification (Linux/x86-64 Docker Desktop)
-- [ ] Azure PoC deployment
+- [ ] Railway hosted verification (see demo/RAILWAY.md)
 
 ## 11. Frontend, containers, and deployment
 
 The [`demo/`](demo/README.md) package implements a research frontend and FastAPI `POST /match` endpoint for ranked trials, source eligibility text, and registry links. Criterion-level matched/excluded/unknown explanations remain a later stage.
 
-Docker/Compose runs the app with a separate, versioned trial-index image and a persistent read-only index mount. Local image build, first initialization, search, restart and index reuse passed; see [verification](demo/VERIFICATION.md). An [Azure PoC plan](demo/AZURE.md) describes HTTPS, optional authentication, secrets, resource limits, ephemeral replica storage, and eventual cleanup. Azure deployment has not been executed. The same image and index can run locally after Azure access ends.
+Local Docker/Compose runs the app with a separate versioned index image and
+volume. Railway's root Dockerfile instead includes the verified index payload
+in one deployable app image. See [Railway setup](demo/RAILWAY.md).
 
 The existing balanced-fusion configuration was frozen and evaluated on all 50 TREC 2022 patients; see [results](reports/trec2022-balanced-fusion-v1/README.md) and [exposure/status record](reports/trec2022-status.md). A synthetic-note engineering PoC can proceed independently of the final retrieval benchmark. Continue model development on TREC 2021; repeated 2022 checks become regression measurements. Use synthetic/de-identified research notes.
 
@@ -513,30 +448,21 @@ A separate [`demo/`](demo/README.md) package provides a FastAPI `POST /match` en
 
 See [`reports/reranking/results.md`](reports/reranking/results.md) for the fixed comparison on 45 development and 30 reused internal-validation TREC 2021 topics. These exploratory results are not an untouched test. The frozen TREC 2022 evaluation is now complete; see [results](reports/trec2022-balanced-fusion-v1/README.md) and [limited prior exposure](reports/trec2022-status.md).
 
-Docker Compose and an [Azure PoC plan](demo/AZURE.md) keep the index separate from the app image, so local Docker use can continue when Azure access ends. The Python API, browser workflow and two-image Docker build/run were checked locally; Azure deployment remains unverified. No Azure resources were created.
+Local Docker Compose retains separate app/data images. The
+[Railway deployment guide](demo/RAILWAY.md) describes the combined hosted image,
+package access and weekly refresh handoff. Historical verification reports
+remain records of their original deployment, not proof of Railway readiness.
 
 ## Local use and portfolio hosting
 
-**Primary delivery: local Docker, with screenshots and a recorded browser demo.**
-There is no requirement to maintain a running Azure deployment. Reviewers who
-want to run the app need Docker, the application image, and the trial index
-assets described in the setup instructions. Screenshots and demo recordings can
-be captured from localhost without cloud hosting.
+**Share the Railway app URL. Visitors need only a browser.** The root Dockerfile
+combines the app and pinned read-only data image; no separate database service
+is required. [Deployment instructions](demo/RAILWAY.md) cover the service root,
+public domain, package visibility, resources and weekly GitHub refresh.
 
-Run the frontend and API locally with Python, or use the verified [two-image Docker Compose setup](demo/INDEX-IMAGE.md). Local inference needs no Azure
-subscription or paid model API. See [local commands and low-cost PoC options](demo/POC-OPTIONS.md).
-
-Balanced fusion is the candidate-retrieval baseline for subsequent versions;
-BM25 remains the comparison control. The frontend uses the configured pipeline without a method dropdown. Candidate
-retrieval and reranking are fixed pipeline stages; autonomous agents are not
-required. Eligibility remains unassessed.
-
-For an optional live URL, use Azure Container Apps Consumption with HTTP scaling,
-minimum zero and maximum one replica. Expect cold starts and check costs for
-storage, registry and logs. Keep a stable portfolio/README link with screenshots,
-a recorded walkthrough and local run instructions: an Azure URL stops serving
-the app when its hosting resources are stopped or deleted. The same container
-can later move to another host.
+Keep the local Docker/Compose workflows for offline use and data recovery.
+Hosting is not guaranteed free; measure model memory and configure spending
+limits. Submitted notes are research inputs, and eligibility remains unchecked.
 
 ## Next development goal and research context
 

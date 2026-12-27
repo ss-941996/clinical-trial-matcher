@@ -1,5 +1,4 @@
 name: Refresh recruiting trial index
-# See the cloud refresh release diagram and access setup in README.md.
 
 on:
   schedule:
@@ -8,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       deploy:
-        description: Publish the verified index and update Azure
+        description: Publish verified data and update the Railway GitHub deployment
         type: boolean
         default: false
 
 permissions: {}
 concurrency:
-  group: trial-matcher-hybrid-production
+  group: trial-matcher-data-release
   cancel-in-progress: false
 
 jobs:
@@ -23,30 +22,30 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 345
     permissions:
-      contents: read
+      contents: write
       packages: write
-      id-token: write
     env:
       CHECKPOINT: ghcr.io/ss-941996/clinical-trial-refresh-state
       RELEASE: ${{ github.event_name == 'schedule' || inputs.deploy }}
+      RAILWAY_APP_URL: ${{ vars.RAILWAY_APP_URL }}
       PYTHONUNBUFFERED: '1'
     steps:
       - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
+
+      - name: Check release configuration before expensive work
+        if: env.RELEASE == 'true'
+        run: |
+          if [ -z "$RAILWAY_APP_URL" ]; then
+            echo 'Set the repository Actions variable RAILWAY_APP_URL to the generated HTTPS domain first.' >&2
+            exit 1
+          fi
 
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
       - name: Install worker dependencies
-        run: python -m pip install -r demo/requirements-hybrid.txt 'httpx==0.28.1'
-
-      - name: Test release handoff offline
-        shell: pwsh
-        run: |
-          ./demo/tests/test_verified_index.ps1
-          ./demo/tests/test_index_update.ps1
+        run: python -m pip install -r demo/requirements-hybrid.txt httpx
 
       - name: Load the last verified checkpoint
         env:
@@ -66,58 +65,102 @@ jobs:
       - name: Refresh and test search and the local index image
         run: python -m src.weekly_refresh
 
-      - name: Sign in to Azure
-        if: env.RELEASE == 'true'
-        uses: azure/login@v2
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
-      - name: Publish the verified index and update Azure
-        if: env.RELEASE == 'true'
-        shell: pwsh
-        run: ./scripts/deploy_refreshed_index.ps1
-
-      - name: Advance the cloud checkpoint after Azure verification
+      - name: Publish the verified data image and pin Railway to its digest
         if: env.RELEASE == 'true'
         run: |
-          if [ "$(jq -r .status data/current/weekly-refresh-result.json)" = skipped ]; then
-            exit 0
+          python - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          from demo.railway_release import pin_release
+          root = Path.cwd()
+          pointer = json.loads((root / 'data/current/active-local-database.json').read_text())
+          digest = pointer['database_sha256']
+          version = json.loads((root / 'reports/database-versions' / (digest + '.json')).read_text())
+          run = root / version['run']
+          # Even an unchanged registry may need its restored checkpoint deployed.
+          subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-File',
+                          'scripts/sync_hybrid_release.ps1', '-RunDirectory', str(run)], check=True)
+          local = json.loads((run / 'local-image.json').read_text(encoding='utf-8-sig'))
+          tag = 'ghcr.io/ss-941996/clinical-trial-hybrid-index:' + local['local_tag'].split(':', 1)[1]
+          subprocess.run(['docker', 'tag', local['local_image_id'], tag], check=True)
+          subprocess.run(['docker', 'push', tag], check=True)
+          published = json.loads(subprocess.check_output(
+              ['docker', 'buildx', 'imagetools', 'inspect', tag, '--format', '{{json .Manifest.Digest}}'], text=True))
+          image = tag.split(':', 1)[0] + '@' + published
+          pin_release(root, image, run / 'serving-bundle')
+          # Verify the exact data pin and API together before asking Railway to deploy.
+          subprocess.run(['docker', 'build', '--platform', 'linux/amd64', '-t', 'matcher-railway:candidate', '.'], check=True)
+          PY
+
+      - name: Smoke-test the candidate image before deployment
+        if: env.RELEASE == 'true'
+        run: |
+          docker run -d --name matcher-candidate -e PORT=9017 -p 127.0.0.1:9017:9017 matcher-railway:candidate
+          python demo/railway_release.py smoke --url http://127.0.0.1:9017 --timeout 300
+          docker rm -f matcher-candidate
+
+      - name: Commit only the verified Railway data pin
+        id: handoff
+        if: env.RELEASE == 'true'
+        run: |
+          git add Dockerfile demo/railway-release.json
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m 'Refresh verified Railway trial bundle'
+            # A concurrent main update is rejected; never force-push over it.
+            git push origin HEAD:main
+            echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Verify the actual Railway deployment
+        id: hosted
+        if: env.RELEASE == 'true'
+        env:
+          DEMO_USERNAME: ${{ secrets.DEMO_USERNAME }}
+          DEMO_PASSWORD: ${{ secrets.DEMO_PASSWORD }}
+        run: python demo/railway_release.py smoke --url "$RAILWAY_APP_URL" --timeout 900
+
+      - name: Restore the previous pin if hosted verification fails
+        if: failure() && steps.hosted.outcome == 'failure' && steps.handoff.outputs.commit != ''
+        env:
+          CANDIDATE_COMMIT: ${{ steps.handoff.outputs.commit }}
+          DEMO_USERNAME: ${{ secrets.DEMO_USERNAME }}
+          DEMO_PASSWORD: ${{ secrets.DEMO_PASSWORD }}
+        run: |
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" != "$CANDIDATE_COMMIT" ]; then
+            echo 'Main changed independently; leaving it untouched. Inspect the failed release.' >&2
+            exit 1
+          fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            revert --no-edit "$CANDIDATE_COMMIT"
+          git push origin HEAD:main
+          python demo/railway_release.py smoke --url "$RAILWAY_APP_URL" --timeout 900
+        # Authentication is needed for rollback verification too.
+        # Secrets are provided only to these HTTP checks, not to image builds.
+
+      - name: Advance the checkpoint only after hosted verification
+        if: env.RELEASE == 'true'
+        run: |
           digest=$(python -m src.cloud_refresh_checkpoint pack "$RUNNER_TEMP/refresh-next")
           docker buildx build --push --platform linux/amd64 --provenance=false --sbom=false \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             -t "$CHECKPOINT:sha-$digest" -t "$CHECKPOINT:active" "$RUNNER_TEMP/refresh-next"
 
-      - name: Record run statistics
+      - name: Save worker statistics and release state
         if: always()
-        run: |
-          {
-            echo '## Recruiting trial index refresh'
-            echo 'Worker result'
-            echo '~~~json'
-            if test -f data/current/weekly-refresh-result.json; then
-              cat data/current/weekly-refresh-result.json
-            else
-              echo '{"status":"failed before the worker wrote a receipt"}'
-            fi
-            echo '~~~'
-            run=$(jq -r '.run // empty' data/current/weekly-refresh-result.json 2>/dev/null || true)
-            if test -z "$run" && test -f data/current/weekly-refresh-result.json; then
-              digest=$(jq -r '.database_sha256 // empty' data/current/weekly-refresh-result.json)
-              if [[ "$digest" =~ ^[a-f0-9]{64}$ ]]; then
-                run=$(jq -r '.run // empty' "reports/database-versions/$digest.json")
-              fi
-            fi
-            if [[ "$run" == data/current/* ]]; then
-              for receipt in refresh-report verified-release rollback-verification sync-result; do
-                if test -f "$run/$receipt.json"; then
-                  echo "### $receipt"
-                  echo '~~~json'
-                  cat "$run/$receipt.json"
-                  echo '~~~'
-                fi
-              done
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+        uses: actions/upload-artifact@v4
+        with:
+          name: railway-refresh-report
+          path: |
+            data/current/weekly-refresh-result.json
+            demo/railway-release.json
+          if-no-files-found: warn
+
+      - name: Show candidate logs on failure
+        if: failure()
+        run: docker logs matcher-candidate || true
+
+      - name: Stop candidate container
+        if: always()
+        run: docker rm -f matcher-candidate || true

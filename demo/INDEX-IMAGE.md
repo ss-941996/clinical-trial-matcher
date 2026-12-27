@@ -37,7 +37,7 @@ The app contains no downloaded model and needs no inference service. The full lo
 
 ## Let another person run it
 
-Publish public images (see [Azure instructions](AZURE.md)) or export the built images and send the Compose file. From the repository root:
+Publish public images (see [Railway package-access instructions](RAILWAY.md)) or export the built images and send the Compose file. From the repository root:
 
 ```powershell
 $m = Get-Content .\data\manifests\ctgov-current.json -Raw | ConvertFrom-Json
@@ -52,7 +52,7 @@ docker image load -i .\clinical-trial-demo.tar
 docker compose -f .\compose.images.yaml up -d --no-build --pull never
 ```
 
-No repository, raw database or Python installation is needed for this no-build path. Keep `--no-build` because the distributed Compose file also contains developer build paths. The index copy uses additional local disk space; the data image and initialized volume both contain its bytes. App updates reuse existing data layers when those layers are available locally. A new machine or Azure replica still needs to pull the data image.
+No repository, raw database or Python installation is needed for this no-build path. Keep `--no-build` because the distributed Compose file also contains developer build paths. The index copy uses additional local disk space; the data image and initialized volume both contain its bytes. App updates reuse existing data layers when those layers are available locally. A new machine or hosting instance still needs to pull the data image.
 
 Stop with `docker compose -f .\compose.images.yaml down`. Retain the volume by omitting `-v`. For a new data release use a new data tag and volume; never overwrite a historical release or claim its evaluation metrics apply to the refreshed corpus.
 

@@ -1,0 +1,12 @@
+# Railway builds from the repository root. Never send local data or secrets.
+*
+!Dockerfile
+!demo/
+!demo/app/
+!demo/app/**
+!demo/requirements-retrieval.txt
+!demo/requirements-hybrid.txt
+!demo/serve.py
+!demo/healthcheck.py
+!demo/index-image/
+!demo/index-image/seed_hybrid.py

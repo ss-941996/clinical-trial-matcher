@@ -1,0 +1,59 @@
+name: Railway checks
+
+on:
+  push:
+    branches: [main]
+    paths: ['Dockerfile', '.dockerignore', '.railway/**', 'demo/**', '.github/workflows/railway-checks.yml']
+  pull_request:
+    paths: ['Dockerfile', '.dockerignore', '.railway/**', 'demo/**', '.github/workflows/railway-checks.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r demo/requirements-hybrid.txt pytest httpx
+      - name: Test API, bundle integrity, refresh and Railway configuration
+        env:
+          PYTHONPATH: .:demo
+        run: python -m pytest demo/tests tests/test_current_data.py -q
+
+  image:
+    # Fork PRs run offline tests only; they cannot access private packages.
+    if: github.event_name != 'pull_request'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Sign in to GHCR to read the existing index image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build the complete Railway image
+        run: docker build --platform linux/amd64 -t matcher-railway:test .
+      - name: Test startup, non-default PORT and real hybrid searches
+        run: |
+          docker run -d --name matcher-test -e PORT=9017 -p 127.0.0.1:9017:9017 matcher-railway:test
+          python demo/railway_release.py smoke --url http://127.0.0.1:9017 --timeout 300
+          docker exec matcher-test python healthcheck.py
+      - name: Show startup logs on failure
+        if: failure()
+        run: docker logs matcher-test || true
+      - name: Stop test container
+        if: always()
+        run: docker rm -f matcher-test || true
