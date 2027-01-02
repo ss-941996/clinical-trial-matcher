@@ -1,7 +1,7 @@
 {
-  "index_image": "ghcr.io/ss-941996/clinical-trial-hybrid-index@sha256:0ee5723791b506cce92ca434790565189d3f2cbce8e70d78f9459c328301e60b",
-  "snapshot": "2026-11-19",
-  "records": 65160,
+  "index_image": "ghcr.io/ss-941996/clinical-trial-hybrid-index@sha256:cfde60a07c324fb3a707efb990eb88bccb7cb0f1e85194c399342891c72a855b",
+  "snapshot": "2027-01-02",
+  "records": 65584,
   "pipeline": "lexical_medcpt_rrf",
-  "bundle_sha256": "7f2e345e3773a8958ec4b10cba813301279a4bd90c55cd74c02ccbe10d117d8a"
+  "bundle_sha256": "f392c02b8249afeff65078039cc8e7ad4681d7f5b29056cc3d2027e47bdcb7be"
 }

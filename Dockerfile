@@ -1,6 +1,6 @@
 # The data image is a build input, not a second Railway service.
 # Pinned to the bundle in the repository's last recorded hosted smoke test.
-ARG TRIAL_INDEX_IMAGE=ghcr.io/ss-941996/clinical-trial-hybrid-index@sha256:0ee5723791b506cce92ca434790565189d3f2cbce8e70d78f9459c328301e60b
+ARG TRIAL_INDEX_IMAGE=ghcr.io/ss-941996/clinical-trial-hybrid-index@sha256:cfde60a07c324fb3a707efb990eb88bccb7cb0f1e85194c399342891c72a855b
 FROM ${TRIAL_INDEX_IMAGE} AS trial_data
 
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
